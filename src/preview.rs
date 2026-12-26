@@ -16,6 +16,8 @@ use crate::{image_app, secret, trust};
 use std::io;
 use std::num::NonZeroU16;
 
+const PROXY_PORT: &str = "8080";
+
 /// A repository on github.com, written as owner/name.
 #[derive(Debug)]
 pub struct Repository(String);
@@ -121,6 +123,9 @@ pub enum PreviewError {
     /// Docker could not apply the generated stack.
     #[error("Docker could not {0} the isolated preview")]
     Docker(&'static str),
+    /// Old Docker engines cannot enforce a loopback-only published port.
+    #[error("previews need Docker Engine 28 or later for loopback port publishing")]
+    DockerVersion,
 }
 
 /// Verify the open PR on GitHub and return its current head.
@@ -249,6 +254,7 @@ impl<'a> Previews<'a> {
         image: &Image,
         port: NonZeroU16,
     ) -> Result<String, PreviewError> {
+        self.check_docker()?;
         let source = verify(self.machine, self.repository, number)?;
         let uri = format!("oci://{}", image.0.as_str());
         let checked = self.machine.run(
@@ -319,7 +325,7 @@ impl<'a> Previews<'a> {
             &directory,
             &state,
             &stack,
-            &["port", "app", &port.to_string()],
+            &["port", "listener", PROXY_PORT],
             "read the loopback port of",
         )?;
         let addr = address
@@ -433,6 +439,29 @@ impl<'a> Previews<'a> {
             Err(PreviewError::Docker(operation))
         }
     }
+
+    fn check_docker(&self) -> Result<(), PreviewError> {
+        let result = self.machine.run(
+            "docker",
+            &["version", "--format", "{{.Server.Version}}"],
+            Duration::from_secs(15),
+        )?;
+        if !result.success {
+            return Err(PreviewError::Docker("verify the host for"));
+        }
+        if result
+            .stdout
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 28)
+        {
+            Ok(())
+        } else {
+            Err(PreviewError::DockerVersion)
+        }
+    }
 }
 
 fn project(directory: &Path, state: &State, image: &str) -> String {
@@ -440,12 +469,22 @@ fn project(directory: &Path, state: &State, image: &str) -> String {
         "services": {
             "app": {
                 "image": image,
-                "ports": [{"target": state.port, "host_ip": "127.0.0.1", "protocol": "tcp"}],
                 "security_opt": ["no-new-privileges:true"],
-                "labels": {"io.github.faridlab.orcargo.preview": directory.to_string_lossy().replace('$', "$$")}
+                "labels": {"io.github.faridlab.orcargo.preview": directory.to_string_lossy().replace('$', "$$")},
+                "networks": ["private"]
+            },
+            "listener": {
+                "image": crate::gateway::docker::IMAGE,
+                "entrypoint": ["caddy"],
+                "command": ["reverse-proxy", "--from", format!("http://:{PROXY_PORT}"), "--to", format!("http://app:{}", state.port)],
+                "security_opt": ["no-new-privileges:true"],
+                "tmpfs": ["/data", "/config"],
+                "depends_on": ["app"],
+                "networks": ["private", "default"],
+                "ports": [format!("127.0.0.1::{PROXY_PORT}")]
             }
         },
-        "networks": {"default": {"internal": true}}
+        "networks": {"private": {"internal": true}}
     }).to_string()
 }
 

@@ -996,6 +996,17 @@ fn review_settings(options: &Look, schema: bool) -> anyhow::Result<ExitCode> {
     show(&report, options.json)
 }
 
+fn show_history(options: &Look) -> anyhow::Result<ExitCode> {
+    let (stack, machine) = open(&options.place)?;
+    let history = History::read(&stack, &machine)?;
+    if options.json {
+        print(&(serde_json::to_string_pretty(&history)? + "\n"))?;
+    } else {
+        print(&history.text())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Init { folder } => start(&folder),
@@ -1005,16 +1016,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let data = store::data_folder_here().ok();
             status::run_with_names(stack, machine, data.as_deref())
         }),
-        Command::History(options) => {
-            let (stack, machine) = open(&options.place)?;
-            let history = History::read(&stack, &machine)?;
-            if options.json {
-                print(&(serde_json::to_string_pretty(&history)? + "\n"))?;
-            } else {
-                print(&history.text())?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::History(options) => show_history(&options),
         Command::Backup(place) => {
             let (stack, machine) = open(&place)?;
             match backup::run(&stack, &machine, Asker::at_terminal(&machine)) {

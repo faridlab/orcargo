@@ -114,6 +114,7 @@ migrate, how to start.
 | [Names for stacks](docs/guide/addresses.md) | `http://shop.localhost`, and `https://shop.example.com` on a server: the gateway, certificates, taken ports, networks, and moving from a proxy of your own |
 | [One program for all stacks](docs/guide/serve.md) | `serve`: the alerts and the panel for every stack of the list |
 | [People and keys](docs/guide/people.md) | Accounts, roles, keys for programs, and what to do when locked out |
+| [GitHub pull request previews](docs/guide/previews.md) | Verify an attested image and run it as an isolated preview |
 | [Good to know](docs/guide/good-to-know.md) | Exit codes, what is hidden in messages, override files |
 | [Design](docs/design.md) | How it is meant to work, and why |
 
