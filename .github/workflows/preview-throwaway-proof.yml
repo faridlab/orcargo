@@ -1,0 +1,73 @@
+name: Preview proof
+on:
+  push:
+    branches: [preview-throwaway-proof]
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+  attestations: write
+jobs:
+  preview-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Build an image in a disposable registry on the runner
+        id: image
+        shell: bash
+        run: |
+          docker run -d --name preview-proof-registry --publish 127.0.0.1:19758:5000 registry:2
+          fixture=$(mktemp -d)
+          cat > "$fixture/Dockerfile" <<'DOCKERFILE'
+          FROM busybox:1.37
+          RUN mkdir /site && printf '%s\n' preview-throwaway-proof > /site/index.html
+          CMD ["httpd","-f","-p","8080","-h","/site"]
+          DOCKERFILE
+          name=localhost:19758/proof-preview
+          docker build --tag "$name:proof" "$fixture"
+          docker push "$name:proof"
+          reference=$(docker image inspect "$name:proof" --format '{{index .RepoDigests 0}}')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "digest=${reference##*@}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: false
+      - name: Prove the preview of a disposable PR
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          cargo +1.99.1 build --locked
+          number=
+          for _ in {1..50}; do
+            number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head preview-throwaway-proof --base github-pr-preview --state open --json number --jq '.[0].number // empty')
+            [[ -z $number ]] || break
+            sleep 3
+          done
+          [[ $number =~ ^[1-9][0-9]*$ ]]
+          proof="$GITHUB_WORKSPACE/proof-previews"
+          mkdir -m 700 "$proof"
+          orcargo=target/debug/orcargo
+          "$orcargo" preview verify "$GITHUB_REPOSITORY" "$number" | jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          addr=$("$orcargo" preview start "$GITHUB_REPOSITORY" "$number" --directory "$proof" --image "$IMAGE" --port 8080)
+          [[ $addr == http://127.0.0.1:* ]]
+          test "$(curl --retry 5 --retry-connrefused -fsS "$addr/")" = preview-throwaway-proof
+          if "$orcargo" preview close "$GITHUB_REPOSITORY" "$number" --directory "$proof"; then
+            echo 'Orcargo removed a still-open preview' >&2
+            exit 1
+          fi
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f state=closed --silent
+          "$orcargo" preview close "$GITHUB_REPOSITORY" "$number" --directory "$proof"
+          ! curl -fsS --connect-timeout 2 "$addr/"
+          test -s "$(find "$proof" -name compose.json -print -quit)"
+          test "$(wc -l < "$(find "$proof" -name history.jsonl -print -quit)")" -eq 2
+          echo 'Same-repo PR, attested image, HTTP, and removal after closure all verified.'
