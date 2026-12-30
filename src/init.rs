@@ -2,16 +2,19 @@
 //! a folder. It never writes over a settings file, and never copies a value of a setting: from the
 //! answer of Compose it takes the names of services only, and env files are named, not quoted.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::compose::{self, Project};
 use crate::config::{self, ConfigError, Environment, Stack, FILE_NAME};
 use crate::machine::Machine;
 use crate::probe::{self, message_of};
+use crate::settings::Settings;
 
 /// The names Compose looks for by itself, the one it prefers first.
 const STANDARD: [&str; 4] = [
@@ -81,6 +84,8 @@ pub struct Found {
     pub env_file_there: bool,
     /// The example of the env file.
     pub example: Option<String>,
+    /// The env setting proposed for `version_setting` when one is unambiguous.
+    pub version_setting: Option<String>,
     /// The services Compose names.
     pub services: Vec<String>,
     /// Those that open a port of the machine.
@@ -324,8 +329,22 @@ fn look(
             env_file.as_ref().filter(|_| env_file_there).map(Into::into),
         ),
     };
-    // Read for one purpose: to hide its values in a message of Compose.
+    // Read for one purpose: to hide its values in a message of Compose, and to check setting names.
     let settings = probe::settings(&stack, machine)?;
+    let example_settings = if env_file_there {
+        None
+    } else {
+        example
+            .and_then(|file| machine.read(&folder.join(file)).ok())
+            .map(|text| Settings::parse(&text))
+    };
+    let version_setting = machine
+        .read(&folder.join(compose_file))
+        .ok()
+        .and_then(|raw| {
+            let names = example_settings.as_ref().unwrap_or(&settings).names();
+            proposed_version_setting(&raw, names)
+        });
     let project: Project =
         compose::project(&stack, machine).map_err(|error| message_of(&settings, &error))?;
     if project.services.is_empty() {
@@ -337,6 +356,7 @@ fn look(
         env_file,
         env_file_there,
         example: example.map(ToOwned::to_owned),
+        version_setting,
         with_ports: project
             .services
             .iter()
@@ -351,6 +371,68 @@ fn look(
             .collect(),
         services: project.services.into_keys().collect(),
     })
+}
+
+#[derive(Deserialize)]
+struct RawCompose {
+    #[serde(default)]
+    services: BTreeMap<String, RawService>,
+}
+
+#[derive(Deserialize)]
+struct RawService {
+    image: Option<String>,
+}
+
+/// Returns the setting name when exactly one env-file setting is referenced as an image tag.
+/// Only names from the raw Compose file and env file are inspected; values are never copied.
+fn proposed_version_setting<'a>(
+    compose_text: &str,
+    env_names: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let raw: RawCompose = serde_saphyr::from_str(compose_text).ok()?;
+    let candidates: BTreeSet<&str> = raw
+        .services
+        .values()
+        .filter_map(|service| service.image.as_deref())
+        .filter_map(image_version_var)
+        .collect();
+    if candidates.len() != 1 {
+        return None;
+    }
+    let candidate = candidates.into_iter().next()?;
+    env_names
+        .into_iter()
+        .any(|name| name == candidate)
+        .then(|| candidate.to_owned())
+}
+
+/// Extracts an env variable name when an image tag is a bare Compose variable reference
+/// such as `shop:${APP_VERSION}`, `shop:${APP_VERSION:-1.0}`, `shop:${APP_VERSION:?}`, or `shop:$APP_VERSION`.
+fn image_version_var(image: &str) -> Option<&str> {
+    let without_digest = image.trim().split('@').next()?;
+    let name_and_tag = without_digest.rsplit('/').next().unwrap_or(without_digest);
+    let (_, tag) = name_and_tag.split_once(':')?;
+    if let Some(inner) = tag.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        let var = inner
+            .split_once(":-")
+            .or_else(|| inner.split_once(":?"))
+            .or_else(|| inner.split_once('-'))
+            .or_else(|| inner.split_once('?'))
+            .map_or(inner, |(name, _)| name);
+        return is_env_name(var).then_some(var);
+    }
+    let var = tag.strip_prefix('$')?;
+    is_env_name(var).then_some(var)
+}
+
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A text as YAML reads it back: bare when that is safe, else in quotes.
@@ -388,7 +470,11 @@ fn compose_text(name: &str, found: &[Found]) -> String {
         }
         environment_text(&mut text, one);
         if number == 0 {
-            examples(&mut text, one.env_file.is_some());
+            examples(
+                &mut text,
+                one.env_file.is_some(),
+                one.version_setting.as_deref(),
+            );
         } else {
             text.push_str("    ## The examples of the first environment work here too.\n");
         }
@@ -418,7 +504,7 @@ fn environment_text(text: &mut String, found: &Found) {
 }
 
 /// What no Compose file can tell, as examples that do nothing.
-fn examples(text: &mut String, has_env_file: bool) {
+fn examples(text: &mut String, has_env_file: bool, version_setting: Option<&str>) {
     // `check` may stand in the file already; its examples then go inside it.
     if text.ends_with(".example\n") || text.ends_with(".sample\n") {
         text.push_str("      # min_free_disk: 10GB\n      # min_memory: 2GB\n");
@@ -456,11 +542,13 @@ fn examples(text: &mut String, has_env_file: bool) {
 ",
         );
     }
-    text.push_str(
+    let version_name = version_setting.unwrap_or("<NAME_IN_THE_ENV_FILE>");
+    let _: std::fmt::Result = write!(
+        text,
         "
     ## `update` and `rollback` need the version in the env file, and your own steps.
     ## Read https://github.com/faridlab/orcargo/blob/master/docs/guide/updates.md first, and rehearse on a copy.
-    # version_setting: <NAME_IN_THE_ENV_FILE>
+    # version_setting: {version_name}
     # update:
     #   before_migrate:
     #     - <fetch the new images>
@@ -486,6 +574,6 @@ fn examples(text: &mut String, has_env_file: bool) {
     #   telegram:
     #     token_setting: <NAME_OF_THE_TOKEN>
     #     chat_setting: <NAME_OF_THE_CHAT>
-",
+"
     );
 }

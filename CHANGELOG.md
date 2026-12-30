@@ -13,6 +13,11 @@ break something, and says so here.
 - A build has a limit on its memory, half of the machine unless you say otherwise, and on its time, 30 minutes. One runs at a time. It
   needs the buildx plugin of Docker, and runs in a privileged container that is stopped after it: build only code that you trust.
 
+**Better:**
+
+- `orcargo init` proposes `version_setting` in the commented example when Compose files reference one clear setting from the env file
+  (or its example) as an image tag, without copying its value.
+
 ## [0.16.0] - 2026-12-30
 
 One S3 storage for the whole panel, set up from the page.

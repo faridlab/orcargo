@@ -423,3 +423,94 @@ fn nothing_is_written_without_an_answer_and_no_value_is_shown() {
     );
     assert!(refused.settings().is_none());
 }
+
+impl Folder {
+    fn with_file(self, name: &str, text: &str) -> Self {
+        self.files
+            .borrow_mut()
+            .insert(Path::new(FOLDER).join(name), text.to_owned());
+        self
+    }
+}
+
+#[test]
+fn proposes_version_setting_when_one_env_setting_holds_the_image_tag() {
+    let folder = Folder::with(&["compose.yaml", ".env"])
+        .with_file(
+            "compose.yaml",
+            "services:\n  app:\n    image: shop:${APP_VERSION}\n  db:\n    image: postgres:16\n",
+        )
+        .with_file(".env", "APP_VERSION=2.4.1\nPASSWORD=topsecret\n");
+    folder.run_init().unwrap();
+    let text = folder.settings().unwrap();
+    assert!(
+        text.contains("    # version_setting: APP_VERSION\n"),
+        "{text}"
+    );
+    assert!(!text.contains("2.4.1"), "{text}");
+    assert!(!text.contains("topsecret"), "{text}");
+    // Still a valid settings file when uncommented.
+    let settings = accepted(&uncommented(&text));
+    let (_, environment) = settings.environments().next().unwrap();
+    assert_eq!(environment.version_setting.as_deref(), Some("APP_VERSION"));
+}
+
+#[test]
+fn proposes_version_setting_for_shared_tag_with_default_or_required_suffix() {
+    let folder = Folder::with(&["compose.yaml", ".env"])
+        .with_file(
+            "compose.yaml",
+            "services:\n  app:\n    image: registry.example.com:5000/org/shop:${APP_VERSION:?}\n  worker:\n    image: org/worker:${APP_VERSION:-1.0.0}\n",
+        )
+        .with_file(".env", "APP_VERSION=2.4.1\n");
+    folder.run_init().unwrap();
+    let text = folder.settings().unwrap();
+    assert!(
+        text.contains("    # version_setting: APP_VERSION\n"),
+        "{text}"
+    );
+    assert!(!text.contains("2.4.1"), "{text}");
+}
+
+#[test]
+fn proposes_version_setting_from_env_example_when_env_file_is_absent() {
+    let folder = Folder::with(&["compose.yaml", ".env.example"])
+        .with_file(
+            "compose.yaml",
+            "services:\n  app:\n    image: shop:$SHOP_TAG\n",
+        )
+        .with_file(".env.example", "SHOP_TAG=1.0.0\n");
+    folder.run_init().unwrap();
+    let text = folder.settings().unwrap();
+    assert!(text.contains("    # version_setting: SHOP_TAG\n"), "{text}");
+    assert!(!text.contains("1.0.0"), "{text}");
+}
+
+#[test]
+fn proposes_no_version_setting_when_ambiguous_or_absent_from_env_file() {
+    let ambiguous = Folder::with(&["compose.yaml", ".env"])
+        .with_file(
+            "compose.yaml",
+            "services:\n  app:\n    image: shop:${APP_VERSION}\n  worker:\n    image: worker:${WORKER_VERSION}\n",
+        )
+        .with_file(".env", "APP_VERSION=1.0.0\nWORKER_VERSION=2.0.0\n");
+    ambiguous.run_init().unwrap();
+    let text = ambiguous.settings().unwrap();
+    assert!(
+        text.contains("    # version_setting: <NAME_IN_THE_ENV_FILE>\n"),
+        "{text}"
+    );
+
+    let missing = Folder::with(&["compose.yaml", ".env"])
+        .with_file(
+            "compose.yaml",
+            "services:\n  app:\n    image: shop:${APP_VERSION}\n",
+        )
+        .with_file(".env", "OTHER=value\n");
+    missing.run_init().unwrap();
+    let text = missing.settings().unwrap();
+    assert!(
+        text.contains("    # version_setting: <NAME_IN_THE_ENV_FILE>\n"),
+        "{text}"
+    );
+}
