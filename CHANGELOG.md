@@ -11,6 +11,7 @@ break something, and says so here.
   See [one storage for the whole panel](https://github.com/faridlab/orcargo/blob/main/docs/guide/copies.md#one-storage-for-the-whole-panel).
 - A backup of a panel with such a storage opens with this version or newer only.
 - The size of a small copy is told in KB; it said "0 MB" before.
+- `orcargo init` says when an env file belonging to a Compose file's name (such as `.env.production` for `production.yml` or `.env.dev` for `compose.dev.yaml`) was not used, and which env file was taken instead, if any.
 
 ## [0.15.0] - 2026-12-30
 

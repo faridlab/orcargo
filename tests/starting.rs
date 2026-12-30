@@ -364,6 +364,82 @@ fn a_named_compose_file_is_the_only_environment() {
 }
 
 #[test]
+fn an_unused_env_file_for_the_compose_file_name_is_told() {
+    let dev = Folder::with(&["compose.dev.yaml", ".env", ".env.dev"]);
+    let written = init::run_with_file(Path::new(FOLDER), Some("compose.dev.yaml"), &dev).unwrap();
+    let settings = accepted(&dev.settings().unwrap());
+    let (_, environment) = settings.environments().next().unwrap();
+    assert_eq!(environment.env_file.as_deref(), Some(Path::new(".env")));
+    let told = written.text();
+    assert!(told.contains(".env.dev is not used"), "{told}");
+    assert!(told.contains(".env was taken"), "{told}");
+    for secret in ["topsecret", "secretname", "18080"] {
+        assert!(!told.contains(secret), "{told}");
+    }
+
+    let prod_only = Folder::with(&["production.yml", ".env.production"]);
+    let written =
+        init::run_with_file(Path::new(FOLDER), Some("production.yml"), &prod_only).unwrap();
+    let settings = accepted(&prod_only.settings().unwrap());
+    let (_, environment) = settings.environments().next().unwrap();
+    assert!(environment.env_file.is_none());
+    let told = written.text();
+    assert!(told.contains(".env.production is not used"), "{told}");
+    assert!(told.contains("no env file was taken"), "{told}");
+    for secret in ["topsecret", "secretname", "18080"] {
+        assert!(!told.contains(secret), "{told}");
+    }
+
+    let prod_with_env = Folder::with(&["production.yml", ".env", ".env.production"]);
+    let written =
+        init::run_with_file(Path::new(FOLDER), Some("production.yml"), &prod_with_env).unwrap();
+    let settings = accepted(&prod_with_env.settings().unwrap());
+    let (_, environment) = settings.environments().next().unwrap();
+    assert_eq!(environment.env_file.as_deref(), Some(Path::new(".env")));
+    let told = written.text();
+    assert!(told.contains(".env.production is not used"), "{told}");
+    assert!(told.contains(".env was taken"), "{told}");
+
+    let prod_with_example = Folder::with(&["production.yml", ".env.example", ".env.production"]);
+    let written = init::run_with_file(
+        Path::new(FOLDER),
+        Some("production.yml"),
+        &prod_with_example,
+    )
+    .unwrap();
+    let settings = accepted(&prod_with_example.settings().unwrap());
+    let (_, environment) = settings.environments().next().unwrap();
+    assert_eq!(environment.env_file.as_deref(), Some(Path::new(".env")));
+    let told = written.text();
+    assert!(told.contains(".env.production is not used"), "{told}");
+    assert!(told.contains("no env file was taken"), "{told}");
+}
+
+#[test]
+fn used_or_example_env_files_are_not_reported_as_unused() {
+    let dev = Folder::with(&["compose.dev.yaml", ".env.dev"]);
+    let told = dev.run_init().unwrap().text();
+    assert!(!told.contains("not used"), "{told}");
+
+    for (compose, example) in [
+        ("example.yml", ".env.example"),
+        ("sample.yaml", ".env.sample"),
+    ] {
+        let folder = Folder::with(&[compose, example]);
+        let told = init::run_with_file(Path::new(FOLDER), Some(compose), &folder)
+            .unwrap()
+            .text();
+        assert!(!told.contains("not used"), "{told}");
+    }
+
+    let standard = Folder::with(&["compose.yaml", ".env.dev"]);
+    let told = init::run_with_file(Path::new(FOLDER), Some("compose.yaml"), &standard)
+        .unwrap()
+        .text();
+    assert!(!told.contains("not used"), "{told}");
+}
+
+#[test]
 fn a_missing_named_file_does_not_fall_back_to_a_standard_one() {
     let folder = Folder::with(&["compose.yaml"]);
     let error = init::run_with_file(Path::new(FOLDER), Some("stack.yml"), &folder).unwrap_err();

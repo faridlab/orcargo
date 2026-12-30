@@ -79,6 +79,8 @@ pub struct Found {
     pub env_file: Option<String>,
     /// Whether that env file is there now.
     pub env_file_there: bool,
+    /// An env file matching the Compose file's name that was not used.
+    pub unused_env_file: Option<String>,
     /// The example of the env file.
     pub example: Option<String>,
     /// The services Compose names.
@@ -121,6 +123,14 @@ impl Written {
                 found.compose_file,
                 found.services.join(", ")
             );
+            if let Some(unused) = &found.unused_env_file {
+                let taken = match &found.env_file {
+                    Some(file) if found.env_file_there => format!("{file} was taken"),
+                    Some(file) => format!("no env file was taken ({file} is not there yet)"),
+                    None => "no env file was taken".to_owned(),
+                };
+                let _: std::fmt::Result = writeln!(text, "    {unused} is not used; {taken}");
+            }
         }
         for line in &self.left_out {
             let _: std::fmt::Result = writeln!(text, "  left out {line}");
@@ -244,16 +254,35 @@ pub fn run_with_file(
     })
 }
 
+fn yaml_stem(file: &str) -> Option<&str> {
+    file.strip_suffix(".yaml")
+        .or_else(|| file.strip_suffix(".yml"))
+}
+
 /// The environment a file name stands for: none for the standard names, `dev` for `compose.dev.yaml`.
 /// An override file and other files give nothing.
 fn suffix(file: &str) -> Option<&str> {
-    let stem = file
-        .strip_suffix(".yaml")
-        .or_else(|| file.strip_suffix(".yml"))?;
+    let stem = yaml_stem(file)?;
     let suffix = stem
         .strip_prefix("docker-compose.")
         .or_else(|| stem.strip_prefix("compose."))?;
     (!suffix.is_empty() && !suffix.split('.').any(|part| part == "override")).then_some(suffix)
+}
+
+/// The env-file suffix belonging to a Compose file's name: `dev` for `compose.dev.yaml`,
+/// `production` for `production.yml`, and nothing for standard or override files.
+fn env_suffix(file: &str) -> Option<&str> {
+    if STANDARD.contains(&file) {
+        return None;
+    }
+    if let Some(found) = suffix(file) {
+        return Some(found);
+    }
+    let stem = yaml_stem(file)?;
+    if stem.starts_with("docker-compose.") || stem.starts_with("compose.") {
+        return None;
+    }
+    (!stem.is_empty()).then_some(stem)
 }
 
 /// Whether these file names contain a Compose file that `init` supports.
@@ -314,6 +343,13 @@ fn look(
         (there(".env") || example.is_some()).then(|| ".env".to_owned())
     };
     let env_file_there = env_file.as_deref().is_some_and(there);
+    let unused_env_file = env_suffix(compose_file)
+        .map(|part| format!(".env.{part}"))
+        .filter(|file| {
+            !EXAMPLES.contains(&file.as_str())
+                && there(file)
+                && env_file.as_deref() != Some(file.as_str())
+        });
     let stack = Stack {
         name: name.to_owned(),
         environment: environment.to_owned(),
@@ -336,6 +372,7 @@ fn look(
         compose_file: compose_file.to_owned(),
         env_file,
         env_file_there,
+        unused_env_file,
         example: example.map(ToOwned::to_owned),
         with_ports: project
             .services
