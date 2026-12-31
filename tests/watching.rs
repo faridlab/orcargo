@@ -856,3 +856,42 @@ fn a_commit_that_does_not_go_live_is_told_until_the_next_one_does() {
     server.stays_silent(&mut second, 2);
     assert_eq!(asked.get(), before);
 }
+
+#[test]
+fn each_commit_that_does_not_go_live_is_told_of_its_own() {
+    let (server, stack) = (Server::new(), stack());
+    let begun = Cell::new(false);
+    let (outcome, commit) = (Cell::new(Outcome::Fail), Cell::new("commit 1111111"));
+    let follow = || Seen {
+        begun: begun.take().then(|| format!("{} is built", commit.get())),
+        finding: Some(Finding::new("new commits", outcome.get(), commit.get())),
+    };
+    let watcher = || Watcher::new(&stack, &server).unwrap().following(&follow);
+    let mut first = watcher();
+    let told = server.look(&mut first, 3);
+    assert!(
+        told[0].contains("🔴 new commits: commit 1111111"),
+        "{told:?}"
+    );
+    // The commit that should have mended it fails too, and the program starts again while it is built.
+    begun.set(true);
+    outcome.set(Outcome::Unknown);
+    commit.set("commit 2222222");
+    server.stays_silent(&mut first, 1);
+    let mut second = watcher();
+    server.stays_silent(&mut second, 1);
+    outcome.set(Outcome::Fail);
+    server.stays_silent(&mut second, 2);
+    let told = server.look(&mut second, 1);
+    assert!(
+        told[0].contains("🔴 new commits: commit 2222222"),
+        "{told:?}"
+    );
+    server.stays_silent(&mut second, 3);
+    // One that works ends it, however many were tried before.
+    begun.set(true);
+    outcome.set(Outcome::Ok);
+    let told = server.look(&mut second, 3);
+    assert!(told[0].contains("🟢 new commits: over"), "{told:?}");
+    server.stays_silent(&mut second, 3);
+}

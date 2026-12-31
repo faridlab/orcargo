@@ -83,6 +83,16 @@ struct Problem {
     /// What the last look that saw it said.
     #[serde(default)]
     detail: ProgramText,
+    /// Whether it was told before, while `seen` counts anew for what came after.
+    #[serde(default)]
+    told: bool,
+}
+
+impl Problem {
+    /// Whether somebody was told of it, so that they also hear when it is over.
+    fn is_told(&self) -> bool {
+        self.told || self.seen >= SURE
+    }
 }
 
 /// How often Docker restarted a container.
@@ -253,7 +263,7 @@ pub fn alerts(stack: &Stack, machine: &dyn Machine) -> Alerts {
         problems: memory
             .problems
             .into_iter()
-            .filter(|(_, problem)| problem.seen >= SURE)
+            .filter(|(_, problem)| problem.is_told())
             .map(|(label, problem)| Open {
                 label,
                 since: problem.since,
@@ -452,7 +462,10 @@ impl<'a> Watcher<'a> {
             // What it says is told at the next look, so a Git server that is slow holds up no other alert.
             let seen = follow();
             self.commits = seen.finding;
-            log.extend(seen.begun);
+            if let Some(begun) = seen.begun {
+                log.push(begun);
+                self.await_news(follow::LABEL, &mut log);
+            }
         }
         log
     }
@@ -683,6 +696,7 @@ impl<'a> Watcher<'a> {
                         seen: 0,
                         gone: 0,
                         detail: ProgramText::default(),
+                        told: false,
                     });
                     problem.gone = 0;
                     problem.detail = detail.as_str().into();
@@ -698,7 +712,7 @@ impl<'a> Watcher<'a> {
                         continue;
                     };
                     problem.gone += 1;
-                    let (since, told) = (problem.since, problem.seen >= SURE);
+                    let (since, told) = (problem.since, problem.is_told());
                     if !told {
                         self.memory.problems.remove(&name);
                     } else if problem.gone >= SURE {
@@ -709,6 +723,16 @@ impl<'a> Watcher<'a> {
                 }
             }
         }
+    }
+
+    /// Something new is tried, so when it fails too that is told, although the problem from before never ended.
+    fn await_news(&mut self, label: &str, log: &mut Vec<String>) {
+        let before = self.memory.clone();
+        if let Some(problem) = self.memory.problems.get_mut(label) {
+            problem.told = problem.is_told();
+            problem.seen = 0;
+        }
+        self.save(&before, log);
     }
 
     fn tell(&mut self, time: u64, text: String) {
