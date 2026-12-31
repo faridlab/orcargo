@@ -44,6 +44,7 @@ const ENTRIES: &[Entry] = &[
     Entry { name: "deploy-key", group: "release", place: "stack", changes: false, examples: &[] },
     Entry { name: "create", group: "release", place: "panel", changes: true, examples: &[("create <name> <folder>", "An app of the panel from the Dockerfile in this folder"),("create <name> --git <address>", "From a Git server, with a key of its own or --token")] },
     Entry { name: "build", group: "release", place: "panel", changes: true, examples: &[("build <app> <folder>", "Then start it with orcargo update"),("build <app>", "The newest commit, for an app from a Git server")] },
+    Entry { name: "follow", group: "release", place: "panel", changes: true, examples: &[("follow <app>", "Do new commits go live by themselves"),("follow <app> on", "Build and start each new commit, also after going back to an earlier version"),("follow <app> off", "Only a person starts a new version")] },
     Entry { name: "install", group: "release", place: "stack", changes: true, examples: &[] },
     Entry { name: "update", group: "release", place: "stack", changes: true, examples: &[] },
     Entry { name: "versions", group: "inspect", place: "stack", changes: false, examples: &[] },

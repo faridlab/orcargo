@@ -540,8 +540,8 @@ fn database_of(attempt: &Attempt, may_go_on: bool) -> Database {
 fn origin_of(job: &Job) -> Origin {
     match job.followed.origin {
         Some(Ordered::Terminal) => Origin::Terminal,
-        // Only backups, and those never go to a server.
-        Some(Ordered::Schedule) => Origin::Server,
+        // Backups and apps of the panel, and those never go to a server.
+        Some(Ordered::Schedule | Ordered::Commit) => Origin::Server,
         // An older Orcargo wrote down only what a page ordered.
         Some(Ordered::Panel) | None => Origin::Panel,
     }

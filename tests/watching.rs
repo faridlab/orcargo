@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use orcargo::config::{self, Stack};
+use orcargo::follow::Seen;
 use orcargo::machine::{Machine, Output, RunError};
-use orcargo::report::Outcome;
+use orcargo::report::{Finding, Outcome};
 use orcargo::watch::{WatchError, Watcher};
 
 const START: u64 = 1_800_000_000;
@@ -818,4 +819,40 @@ fn a_schedule_is_only_taken_with_a_command_and_somebody_who_watches() {
         let error = load(&backup, watch).unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
     }
+}
+
+#[test]
+fn a_commit_that_does_not_go_live_is_told_until_the_next_one_does() {
+    let (server, stack) = (Server::new(), stack());
+    let outcome = Cell::new(Outcome::Fail);
+    let asked = Cell::new(0);
+    let follow = || {
+        asked.set(asked.get() + 1);
+        Seen {
+            begun: None,
+            finding: Some(Finding::new("new commits", outcome.get(), "commit 1111111")),
+        }
+    };
+    let watcher = || Watcher::new(&stack, &server).unwrap().following(&follow);
+    let mut first = watcher();
+    // Two looks in a row have to see it, and each look tells what the one before was answered.
+    server.stays_silent(&mut first, 2);
+    let told = server.look(&mut first, 1);
+    assert!(
+        told[0].contains("🔴 new commits: commit 1111111"),
+        "{told:?}"
+    );
+    // The program that watches starts again and knows nothing yet: that ends no problem.
+    let mut second = watcher();
+    server.stays_silent(&mut second, 3);
+    outcome.set(Outcome::Unknown);
+    server.stays_silent(&mut second, 3);
+    outcome.set(Outcome::Ok);
+    let told = server.look(&mut second, 3);
+    assert!(told[0].contains("🟢 new commits: over"), "{told:?}");
+    // While the stack is changed the server is left alone.
+    let before = asked.get();
+    server.updating.set(true);
+    server.stays_silent(&mut second, 2);
+    assert_eq!(asked.get(), before);
 }

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{bail, Context as _};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use orcargo::apps::Name;
 use orcargo::code_app::{Entries, EntryError};
 use orcargo::config::Stack;
+use orcargo::follow;
 use orcargo::git::{self, Access, Address, Branch, Key, Source};
 use orcargo::machine::{Local, Machine as _};
 use orcargo::people::Moment;
@@ -65,8 +66,60 @@ struct Agreed {
 pub(crate) struct Create {
     /// The name of the new app
     name: String,
+    /// New commits of the Git server do not go live by themselves
+    #[arg(long, requires = "git")]
+    no_follow: bool,
     #[command(flatten)]
     code: Code,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Switch {
+    /// Each new commit is built and started, also after somebody went back to an earlier version
+    On,
+    /// Only a person starts a new version
+    Off,
+}
+
+#[derive(Args)]
+pub(crate) struct Follow {
+    /// The app, by its name or its number in `orcargo stacks`
+    app: String,
+    /// Switch it on or off. Without this it only says how it is
+    #[arg(value_enum)]
+    switch: Option<Switch>,
+}
+
+impl Follow {
+    pub(crate) fn run(&self) -> anyhow::Result<ExitCode> {
+        let data = store::data_folder_here()?;
+        let store = Store::existing(&data)?.ok_or_else(|| ListError::Unknown(self.app.clone()))?;
+        let app = stacks::find(&store, &self.app)?;
+        drop(store);
+        let stack = usable(&app)?;
+        let machine = Local::new(stack.folder.clone());
+        let mut terminal = Terminal::new(true, &machine);
+        if let Some(switch) = self.switch {
+            if !build::is_from_code(stack, &machine)? {
+                return Err(build::BuildError::NotCode(stack.name.clone()).into());
+            }
+            follow::set(stack, &machine, matches!(switch, Switch::On))?;
+        }
+        let state = follow::state(stack, &machine)?;
+        terminal.show(&format!("{}: {}.", app.name, state.sentence()));
+        if state != follow::Following::Off {
+            terminal.show("`orcargo serve` asks the Git server once a minute while it runs.");
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// The settings of an app that can be read.
+fn usable(app: &Listed) -> anyhow::Result<&Stack> {
+    app.stack.as_ref().with_context(|| {
+        let why = app.state.sentence().unwrap_or("it cannot be read");
+        format!("cannot use {}: {why}", app.name)
+    })
 }
 
 #[derive(Args)]
@@ -112,8 +165,25 @@ impl Create {
             app.number,
             app.folder.display()
         ));
-        self.code
-            .build(&data, &app, &version, agreed, &mut terminal)
+        let follows = agreed.is_some() && !self.no_follow;
+        let code = self
+            .code
+            .build(&data, &app, &version, agreed, &mut terminal);
+        if follows {
+            // After the build kept the address. Also when it failed: the app is there, and a person starts the first one.
+            let set = usable(&app)
+                .and_then(|stack| Ok(follow::set(stack, &Local::new(stack.folder.clone()), true)?));
+            match set {
+                Ok(()) => terminal.show(&format!(
+                    "New commits go live by themselves while `orcargo serve` runs. To switch that off: orcargo follow {} off",
+                    app.number
+                )),
+                // Why there is no app comes first.
+                Err(error) if code.is_ok() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        code
     }
 }
 
@@ -270,10 +340,7 @@ impl Code {
         agreed: Option<Agreed>,
         terminal: &mut Terminal,
     ) -> anyhow::Result<ExitCode> {
-        let stack = app.stack.as_ref().with_context(|| {
-            let why = app.state.sentence().unwrap_or("it cannot be read");
-            format!("cannot use {}: {why}", app.name)
-        })?;
+        let stack = usable(app)?;
         let machine = Local::new(stack.folder.clone());
         let new_key = agreed.as_ref().is_some_and(|agreed| agreed.new_key);
         let source = self.source(stack, &machine, agreed)?;

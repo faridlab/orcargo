@@ -155,6 +155,23 @@ In both:
 `orcargo build blog --git <address>` changes any of this later, also for an app that was made from a folder; the same address keeps its key.
 Submodules and files in Git LFS are not fetched. The server must be reachable from a container: `localhost` is not this machine there.
 
+**New commits go live by themselves** for an app that you make with `orcargo create --git`. While `orcargo serve` runs, it asks the Git server once
+a minute for the newest commit of the branch, builds it, and updates to it as `orcargo update` does, without a question. Whoever may push to that
+branch decides what runs on your server; `--no-follow` leaves it off.
+
+```sh
+orcargo follow blog                # how it is
+orcargo follow blog off
+orcargo follow blog on             # also for an app that was made before, or in the browser
+```
+
+- The first version is started by you; new commits count from then on.
+- Each commit is tried once. When one does not build or does not work, the version before stays or comes back, the
+  [chat of the alerts](#problems-and-alerts) is told, and the next commit is tried. `orcargo build` tries the same one again.
+- When you go back to an earlier version, it pauses: that version stays until you use `orcargo follow blog on` or start a newer one.
+- It waits while another change of the app runs, while [releases are held](guide/updates.md#which-releases-an-environment-takes), and while the last change is not settled.
+- A commit that you built with `orcargo build` and did not start is not started by itself either.
+
 **What goes into the build** is a copy of the folder, without:
 
 - what `.gitignore` names, there and in the folders below it, and in the folders above when they are in the same Git repository;

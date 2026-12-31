@@ -38,7 +38,8 @@ A refusal is a sentence as plain text, to show as it is, except where the page h
   else is refused with `400`. Fewer lines than asked means that there are no more.
 - `GET stacks/<n>/history` gives `{"attempts": [...], "next": <number or null>}`: the newest 50 changes, oldest first. When
   `next` is a number, `?before=<next>` gives the 50 before them. A change that the rules of the environment refused and somebody let
-  through has `let_through`, with the `reason` and the `refusals`.
+  through has `let_through`, with the `reason` and the `refusals`. Going back after a failed update that no person asked for has
+  `"by_itself": true`.
 - `GET stacks/<n>/job` gives the newest lines that fit in 256 KiB, from the number asked for with `after=` on. `left_out` says
   how many lines before them are not in the answer. A line longer than a whole answer is cut and says so; `next` is still what to ask with `after=` for what comes later.
 
@@ -380,7 +381,7 @@ operator, `POST addresses/<id>/look` only.
 
 Newest first, 50 at a time. `next` is what to ask for the older ones with `?before=`, or `null`. `unread` are the numbers of
 stacks whose files cannot be read. `by` says who: a person, a key and its person, the user of a terminal (with `key` when it was a [deploy key](guide/servers.md#a-key-that-may-only-change-the-version)), `{"kind":"web_key"}`,
-`{"kind":"schedule"}` for a backup at the times that were set, or `null` for somebody unknown. An entry is one of three, told apart by `source`:
+`{"kind":"schedule"}` for a backup at the times that were set, `{"kind":"commit"}` for a new commit that went live by itself, or `null` for somebody unknown. An entry is one of three, told apart by `source`:
 
 - `panel`: signing in, and changes to people, keys, the list, the chat of the alerts and the storage for copies. `what` is a word such as `invited`; `person` is the person of
   a key, else empty. Only admins and owners get those about people. `taken_back` is the terminal shutting everybody out.

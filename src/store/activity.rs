@@ -155,6 +155,7 @@ fn cleaned(by: &Asker) -> Asker {
         },
         Asker::WebKey => Asker::WebKey,
         Asker::Schedule => Asker::Schedule,
+        Asker::Commit => Asker::Commit,
         Asker::Person { id, name } => Asker::Person {
             id: *id,
             name: plain(name),

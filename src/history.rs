@@ -124,6 +124,9 @@ pub enum Event {
         /// other change, which has only the backup of its own update.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backup: Option<BackupName>,
+        /// Going back after an update that failed, which nobody asked for.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_itself: bool,
     },
     /// The next step can change the database.
     DatabaseTouched {
@@ -462,6 +465,9 @@ pub struct Attempt {
     /// The name of the backup whose data goes back with a version that a person chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<ProgramText>,
+    /// Whether it went back after a failed update without a word of a person. An older Orcargo did not write it down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
 }
 
 impl Attempt {
@@ -621,6 +627,7 @@ impl History {
                     files,
                     let_through,
                     backup,
+                    by_itself,
                 } => {
                     history.attempts.push(Attempt {
                         kind,
@@ -638,6 +645,7 @@ impl History {
                         files,
                         let_through,
                         backup: backup.map(|name| name.to_string().into()),
+                        by_itself,
                     });
                 }
                 Event::DatabaseTouched { time } => {

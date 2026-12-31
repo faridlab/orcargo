@@ -54,6 +54,7 @@ their documentation, never code. We read them; we did not run them.
 | `orcargo status` | Version, state and health of every service, disk, last backup | No | 1 |
 | `orcargo update <version>` | Runs the update steps in order and stops at the first failure | Yes | 2 |
 | `orcargo rollback` | Goes back to the previous version; with `--to`, to one of the last five of an app from code or an image | Yes | 2 |
+| `orcargo follow <app> [on\|off]` | Whether `serve` builds and starts new commits of the app's Git server | Only the choice | |
 | `orcargo versions` | Lists those five, with the moment of the newest backup that has the data of each | No | |
 | `orcargo install <version>` | The first start on a new server | Yes | 2 |
 | `orcargo deploy <version>` | From a laptop: sends the files of a version, and installs or updates on the server | Yes | 2 |
@@ -259,6 +260,12 @@ it ends, not one every minute.
 A problem counts when two looks in a row see it, and is over in the same way. During an update it is silent. What cannot
 be sent waits in a file, so an outage of the network hides nothing; after a crash a message can come twice, never not at all.
 The bot's token goes to `curl` as input, because everyone on a machine can read the arguments of a program.
+
+**New commits go live through the same way as any other version.** `serve` asks with `git ls-remote` in a container like the one that fetches, at the end
+of a look, so that a slow server holds up no alert. A new commit becomes a build of its own program, as one from the page. The commit is written into
+`git.commit` before it is built, and by every other fetch too: one that does not work is tried once, not every minute. The choice stands in
+`follow.json` with its moment. Whether a person went back since then comes from the history, so it counts wherever they did it. It is read again under
+the lock before the new version starts, because a person can go back while it is built. Nobody is asked before the update: whoever switched it on agreed.
 
 **What watches a stack also makes its scheduled backups,** because the same program can then tell when one failed or never began. A backup
 is a program of its own, as an order of the page is, so it goes on when the panel stops. Each moment of the schedule starts at most one:

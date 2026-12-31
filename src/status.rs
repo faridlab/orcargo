@@ -45,6 +45,7 @@ pub fn run_with_names(stack: &Stack, machine: &dyn Machine, data: Option<&Path>)
     seen.findings
         .extend(gateway::certificates(stack, machine, data));
     seen.findings.extend(watch::schedule(stack, machine));
+    seen.findings.extend(watch::commits(stack, machine));
     seen.findings.extend(on_record(stack, machine));
     Report::new(
         "status",

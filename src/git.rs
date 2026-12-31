@@ -48,9 +48,13 @@ done
 exit 1"#;
 /// Docker would keep a copy of all that a container writes, in a log of the machine or on another computer.
 const FETCH: &str = r#"exec docker run --rm -i --init --log-driver none --cap-drop ALL --security-opt no-new-privileges --memory 1g --tmpfs /secret:size=1m,mode=700 -e ORCARGO_GIT_ADDRESS -e ORCARGO_GIT_SERVER -e ORCARGO_GIT_USER -e ORCARGO_GIT_KNOWN -e ORCARGO_GIT_REF -e ORCARGO_GIT_MOST --entrypoint sh "$ORCARGO_GIT_IMAGE" -c "$ORCARGO_GIT_SCRIPT" < "$ORCARGO_GIT_SECRET" > "$ORCARGO_GIT_ZIP""#;
-/// Runs in the container. The rules in the code itself about what an archive leaves out do not count: what is not
-/// for a build is decided in one place, for a folder and a zip file too.
-const SCRIPT: &str = r#"set -euo pipefail
+/// The commit that was last fetched or tried.
+const COMMIT: &str = "git.commit";
+/// Asking for the newest commit ends by itself before this, except when the image has to be fetched first.
+const ASKING: Duration = Duration::from_mins(2);
+
+/// Runs in the container first: what lets Git read there.
+const READY: &str = r#"set -euo pipefail
 umask 077
 ulimit -f 4194304
 cat > /secret/given
@@ -70,7 +74,13 @@ else
   printf '%s\n' "$ORCARGO_GIT_KNOWN" > /secret/known
   export GIT_SSH_COMMAND="ssh -F none -i /secret/given -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/secret/known -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15"
 fi
-git init -q --bare /code
+"#;
+/// Says which commit is the newest, and fetches nothing.
+const ASK_NEWEST: &str =
+    r#"timeout 40 git ls-remote -- "$ORCARGO_GIT_ADDRESS" "$ORCARGO_GIT_REF" | head -c 100000"#;
+/// Fetches it. The rules in the code itself about what an archive leaves out do not count: what is not for a build is
+/// decided in one place, for a folder and a zip file too.
+const SCRIPT: &str = r#"git init -q --bare /code
 cd /code
 printf '* -export-ignore -export-subst\n' > info/attributes
 timeout 600 git fetch -q --depth 1 --no-tags -- "$ORCARGO_GIT_ADDRESS" "$ORCARGO_GIT_REF" >&2
@@ -142,6 +152,9 @@ pub enum GitError {
     /// Anything else.
     #[error("the code was not fetched; what is above says why")]
     Failed,
+    /// It does not say which commit is the newest.
+    #[error("the Git server does not say which commit is the newest: {0}")]
+    NoAnswer(String),
 }
 
 fn at(path: &Path) -> impl FnOnce(std::io::Error) -> GitError + '_ {
@@ -513,6 +526,42 @@ fn kept_secret(
     Ok((!secret.is_empty()).then(|| (source, Secret::from(secret.into_bytes()))))
 }
 
+/// One commit, by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit(String);
+
+impl Commit {
+    fn read(text: &str) -> Option<Self> {
+        let good = matches!(text.len(), 40 | 64)
+            && text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        good.then(|| Self(text.to_owned()))
+    }
+
+    /// As much of it as Git shows to people.
+    #[must_use]
+    pub fn short(&self) -> &str {
+        self.0.get(..7).unwrap_or(&self.0)
+    }
+
+    /// The one that was last fetched or tried for this app; nothing when that was not written down.
+    pub(crate) fn last(stack: &Stack, machine: &dyn Machine) -> Result<Option<Self>, GitError> {
+        let path = history::folder(stack).join(COMMIT);
+        match machine.read(&path) {
+            Ok(text) => Ok(Self::read(text.trim())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(at(&path)(error)),
+        }
+    }
+
+    /// Writes down that this one is tried.
+    pub(crate) fn note(&self, stack: &Stack, machine: &dyn Machine) -> Result<(), GitError> {
+        let path = history::folder(stack).join(COMMIT);
+        write(machine, &path, &format!("{}\n", self.0))
+    }
+}
+
 /// Where the code of an app comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -546,6 +595,14 @@ fn write(machine: &dyn Machine, path: &Path, text: &str) -> Result<(), GitError>
         machine.create_private(path, text)
     }
     .map_err(at(path))
+}
+
+/// The text without the key or the token of the app.
+fn without(hidden: &str, text: String) -> String {
+    match hidden.trim() {
+        "" => text,
+        hidden => text.replace(hidden, "•••"),
+    }
 }
 
 impl Source {
@@ -617,6 +674,72 @@ impl Source {
         Ok(source)
     }
 
+    /// The name of the branch as the server knows it.
+    fn reference(&self) -> String {
+        self.branch.as_ref().map_or_else(
+            || "HEAD".to_owned(),
+            |branch| format!("refs/heads/{}", branch.0),
+        )
+    }
+
+    /// What the container has to know. None of it is a secret.
+    fn variables<'a>(&'a self, reference: &'a str) -> [(&'static str, &'a str); 5] {
+        let (server, user) = match &self.address.way {
+            Way::Https { server, user } => (server.as_str(), user.as_str()),
+            Way::Ssh { .. } => ("", ""),
+        };
+        let known = self.server_key.as_deref().unwrap_or_default();
+        [
+            ("ORCARGO_GIT_ADDRESS", self.address.text.as_str()),
+            ("ORCARGO_GIT_SERVER", server),
+            ("ORCARGO_GIT_USER", user),
+            ("ORCARGO_GIT_KNOWN", known),
+            ("ORCARGO_GIT_REF", reference),
+        ]
+    }
+
+    /// Asks the server for the newest commit, without fetching it.
+    ///
+    /// # Errors
+    /// Why it is not known.
+    pub(crate) fn newest(&self, stack: &Stack, machine: &dyn Machine) -> Result<Commit, GitError> {
+        let hidden = {
+            // Not held while the server answers: a build that a person begins must not be refused for this.
+            let _pair = hold(stack)?;
+            if Self::of(stack, machine)?.as_ref() != Some(self) {
+                return Err(GitError::Replaced);
+            }
+            let secret = history::folder(stack).join(SECRET);
+            machine.read(&secret).map_err(at(&secret))?
+        };
+        let reference = self.reference();
+        let variables = self
+            .variables(&reference)
+            .map(|(name, value)| format!("{name}={value}"));
+        let mut args = vec!["run", "--rm", "-i", "--init", "--log-driver", "none"];
+        args.extend(["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]);
+        args.extend(["--memory", "1g", "--tmpfs", "/secret:size=1m,mode=700"]);
+        args.extend(variables.iter().flat_map(|one| ["-e", one.as_str()]));
+        let script = format!("{READY}{ASK_NEWEST}");
+        args.extend(["--entrypoint", "sh", IMAGE, "-c", &script]);
+        let output = machine.feed("docker", &args, &hidden, ASKING)?;
+        if output.success {
+            // The server looks for names that end like this one.
+            let found = output.stdout.lines().find_map(|line| {
+                let (commit, name) = line.split_once('\t')?;
+                (name == reference).then(|| Commit::read(commit))?
+            });
+            return found.ok_or_else(|| {
+                GitError::NoBranch(reference.trim_start_matches("refs/heads/").to_owned())
+            });
+        }
+        let known = output.stderr.lines().find_map(|line| self.reason(line));
+        Err(known.unwrap_or_else(|| {
+            let said = message_of(&Settings::parse(""), &output.stderr);
+            GitError::NoAnswer(without(&hidden, said))
+        }))
+    }
+
     /// Fetches the newest commit into the zip file `to`, which must not be there.
     ///
     /// # Errors
@@ -635,47 +758,39 @@ impl Source {
         let secret = history::folder(stack).join(SECRET);
         let hidden = machine.read(&secret).map_err(at(&secret))?;
         machine.create_private(to, "").map_err(at(to))?;
-        let (server, user) = match &self.address.way {
-            Way::Https { server, user } => (server.as_str(), user.as_str()),
-            Way::Ssh { .. } => ("", ""),
-        };
-        let reference = self.branch.as_ref().map_or_else(
-            || "HEAD".to_owned(),
-            |branch| format!("refs/heads/{}", branch.0),
-        );
+        let reference = self.reference();
+        let script = format!("{READY}{SCRIPT}");
         // One more, to see that it is too large.
         let most = MOST.saturating_add(1).to_string();
         let (secret, zip) = (secret.to_string_lossy(), to.to_string_lossy());
-        let variables = [
-            ("ORCARGO_GIT_ADDRESS", self.address.text.as_str()),
-            ("ORCARGO_GIT_SERVER", server),
-            ("ORCARGO_GIT_USER", user),
-            (
-                "ORCARGO_GIT_KNOWN",
-                self.server_key.as_deref().unwrap_or_default(),
-            ),
-            ("ORCARGO_GIT_REF", &reference),
-            ("ORCARGO_GIT_MOST", &most),
+        let mut variables = self.variables(&reference).to_vec();
+        variables.extend([
+            ("ORCARGO_GIT_MOST", most.as_str()),
             ("ORCARGO_GIT_IMAGE", IMAGE),
-            ("ORCARGO_GIT_SCRIPT", SCRIPT),
+            ("ORCARGO_GIT_SCRIPT", &script),
             ("ORCARGO_GIT_SECRET", &secret),
             ("ORCARGO_GIT_ZIP", &zip),
-        ];
+        ]);
         let from = self
             .branch
             .as_ref()
             .map_or_else(String::new, |branch| format!(", branch {}", branch.0));
         show(&format!("Fetching {}{from}.", self.address));
-        let mut why = None;
+        let (mut why, mut commit) = (None, None);
         let good = machine.step(FETCH, &variables, &mut |line| {
             why = why.take().or_else(|| self.reason(line));
+            commit = line
+                .strip_prefix("Commit ")
+                .and_then(Commit::read)
+                .or(commit.take());
             // What a server says is a text of a stranger, and it was given the token.
             let line = clean(&Settings::parse(""), line);
-            show(&match hidden.trim() {
-                "" => line,
-                hidden => line.replace(hidden, "•••"),
-            });
+            show(&without(&hidden, line));
         })?;
+        // Whoever asked for it: it does not go live a second time by itself.
+        if let Some(commit) = commit {
+            commit.note(stack, machine)?;
+        }
         let length = std::fs::metadata(to).map_err(at(to))?.len();
         if length > MOST as u64 {
             return Err(GitError::TooLarge);
@@ -941,6 +1056,55 @@ mod tests {
         ));
         drop(held);
         fetch(&new).unwrap();
+    }
+
+    #[test]
+    fn the_newest_commit_is_asked_for_without_showing_the_token() {
+        let world = World::new("newest");
+        let text = "https://git.example.com/app.git";
+        let mut source = world.keep(text, &token("tok-123")).unwrap();
+        let answers = |text: &str| *world.host.answer.borrow_mut() = Ok(text.to_owned());
+        let (one, two) = ("1".repeat(40), "a".repeat(40));
+        answers(&format!("{one}\trefs/remotes/origin/HEAD\n{two}\tHEAD\n"));
+        let newest = source.newest(&world.stack, &world.host).unwrap();
+        assert_eq!(
+            (newest.0.as_str(), newest.short()),
+            (two.as_str(), "aaaaaaa")
+        );
+        assert_eq!(world.host.fed.borrow().as_slice(), ["tok-123"]);
+        let ran = world.host.ran.borrow().join("\n");
+        assert!(ran.contains("ls-remote") && ran.contains("--log-driver none"));
+        assert!(!ran.contains("tok-123"), "{ran}");
+
+        for text in ["", "HEAD\tHEAD\n", "1111\tHEAD\n"] {
+            answers(text);
+            let result = source.newest(&world.stack, &world.host);
+            assert!(matches!(result, Err(GitError::NoBranch(_))), "{text}");
+        }
+        *world.host.answer.borrow_mut() = Err("fatal: tok-123 is no use".to_owned());
+        let error = source.newest(&world.stack, &world.host).unwrap_err();
+        assert!(!error.to_string().contains("tok-123") && error.to_string().contains("no use"));
+        *world.host.answer.borrow_mut() = Err("fatal: Authentication failed".to_owned());
+        let result = source.newest(&world.stack, &world.host);
+        assert!(matches!(result, Err(GitError::Closed)));
+        // Another address was given since the app was read.
+        source.branch = Some("other".parse().unwrap());
+        let result = source.newest(&world.stack, &world.host);
+        assert!(matches!(result, Err(GitError::Replaced)));
+    }
+
+    #[test]
+    fn a_commit_that_was_fetched_is_written_down() {
+        let world = World::new("commit");
+        let source = world.keep("https://git.example.com/app.git", &Access::Open);
+        let source = source.unwrap();
+        world.fetch(&source).0.unwrap();
+        assert_eq!(Commit::last(&world.stack, &world.host).unwrap(), None);
+        *world.host.lines.borrow_mut() =
+            vec!["Commit 1234567890123456789012345678901234567890", "more"];
+        world.fetch(&source).0.unwrap();
+        let last = Commit::last(&world.stack, &world.host).unwrap().unwrap();
+        assert_eq!(last.short(), "1234567");
     }
 
     #[test]

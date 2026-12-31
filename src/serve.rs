@@ -18,6 +18,7 @@ use crate::addresses::AddressBook;
 use crate::asker::Asker;
 use crate::config::Stack;
 use crate::copies;
+use crate::follow;
 use crate::http::{self, Identity};
 use crate::job;
 use crate::lock;
@@ -454,7 +455,11 @@ fn look_until<M: Machine>(
         None => return None,
     };
     let back_up = || job::scheduled_backup(&ready.stack, &ready.machine, launch);
+    let new_commits = || follow::look(&ready.stack, &ready.machine, launch);
     let mut watcher = watcher.names_in(data.to_owned()).backing_up(&back_up);
+    if site.managed {
+        watcher = watcher.following(&new_commits);
+    }
     let _lock = match lock::hold(
         &ready.stack,
         &watch::lock_file(&ready.stack),

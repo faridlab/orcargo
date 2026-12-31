@@ -13,6 +13,8 @@ export function who(by: Asker | null): string {
       return "The page of orcargo web";
     case "schedule":
       return "The schedule";
+    case "commit":
+      return "A new commit";
     default:
       return "Somebody unknown";
   }

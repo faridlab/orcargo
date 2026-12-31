@@ -190,6 +190,7 @@ pub fn rollback_to(
         files: None,
         let_through: None,
         backup: backup.as_ref().map(|(name, _)| name.clone()),
+        by_itself: false,
     })?;
     let steps = match backup {
         Some(_) => restore_points::steps(stack).unwrap_or_default(),

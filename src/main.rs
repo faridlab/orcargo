@@ -169,6 +169,8 @@ enum Command {
     Create(build_command::Create),
     /// Build a new version of an app made with `create`. What runs is not touched
     Build(build_command::Build),
+    /// Whether new commits of an app from a Git server go live by themselves, and switching that on or off
+    Follow(build_command::Follow),
     /// The first start on a new server: check, run the first steps, wait until healthy
     Install {
         /// The version, as in the tag of the image
@@ -1688,6 +1690,7 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
         ),
         Command::Create(options) => options.run(),
         Command::Build(options) => options.run(),
+        Command::Follow(options) => options.run(),
         Command::Tunnel(options) => options.run(),
         Command::TunnelEndpoint(options) => options.run(),
         Command::Deploy(options) => options.run(),

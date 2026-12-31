@@ -28,6 +28,7 @@ ready, how the stack is doing, and brings it safely to another version.
 | `orcargo update <version>` | Check, back up, migrate, start, and wait until the new version is healthy | Yes |
 | `orcargo create <name> <folder>` | An app of the panel from the code in a folder, or on a Git server with `--git <address>`: build its Dockerfile with a limit on memory and time, and start it. `--data`, `--before` and `--health` make its new versions safe | A new app |
 | `orcargo build <app> <folder>` | Build a new version of such an app; `orcargo update` starts it, and goes back by itself when it fails | A new image; with a new `--data` the app is started again |
+| `orcargo follow <app> [on\|off]` | Whether new commits of an app from a Git server go live by themselves, and switching that | Only the choice |
 | `orcargo versions` | The last versions of an app from code or from an image, and which it can go back to now | No |
 | `orcargo rollback` | Go back to the version before the last update, or with `--to <version>` to one that `versions` lists | Yes |
 | `orcargo install <version>` | The first start on a new server | Yes |

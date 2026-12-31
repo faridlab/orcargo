@@ -22,6 +22,7 @@ pub mod deploy;
 pub mod deploy_key;
 pub mod disk;
 pub mod files;
+pub mod follow;
 pub mod gateway;
 pub mod git;
 pub mod history;

@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::act;
 use crate::compose;
 use crate::config::Stack;
+use crate::follow;
 use crate::gateway;
 use crate::history;
 use crate::job::Jobs;
@@ -127,6 +128,8 @@ struct Followed {
 /// Starts a backup as a program of its own. The answer is whether it was started: not while another change of
 /// the stack runs.
 pub type StartBackup<'a> = &'a dyn Fn() -> std::io::Result<bool>;
+/// Asks the Git server of an app for a new commit, and begins to build it.
+pub type FollowCommits<'a> = &'a dyn Fn() -> follow::Seen;
 
 /// How often a stack is looked at.
 fn every(stack: &Stack) -> Duration {
@@ -179,6 +182,36 @@ pub(crate) fn schedule(stack: &Stack, machine: &dyn Machine) -> Option<Finding> 
         }
     };
     Some(schedule::state(&times, since, every(stack), &history, now).finding(&times, now))
+}
+
+/// What `status` says about new commits that go live by themselves; nothing when they do not. The Git server is not
+/// asked.
+pub(crate) fn commits(stack: &Stack, machine: &dyn Machine) -> Option<Finding> {
+    let told = |outcome, why: String| Some(Finding::new(follow::LABEL, outcome, why));
+    match follow::state(stack, machine) {
+        Ok(follow::Following::Off) => None,
+        Ok(state) => {
+            let looked = remembered(stack, machine).looked;
+            let quiet = LATE.max(every(stack).as_secs().saturating_mul(3));
+            let busy = machine.locked(&lock::change_file(stack));
+            if !busy && machine.now().saturating_sub(looked) > quiet {
+                return told(
+                    Outcome::Warn,
+                    "nothing asks the Git server now: `orcargo serve` must run".to_owned(),
+                );
+            }
+            let failed = match state {
+                follow::Following::On => follow::failed(stack, machine),
+                _ => Ok(None),
+            };
+            match failed {
+                Ok(Some(failed)) => Some(failed),
+                Ok(None) => told(Outcome::Ok, state.sentence()),
+                Err(error) => told(Outcome::Fail, error.to_string()),
+            }
+        }
+        Err(error) => told(Outcome::Fail, error.to_string()),
+    }
 }
 
 /// What the alerts of a stack see now.
@@ -279,6 +312,10 @@ pub struct Watcher<'a> {
     data: Option<PathBuf>,
     /// How a backup is started, by a program that may start one.
     start: Option<StartBackup<'a>>,
+    /// How new commits are looked for, by a program that may build them.
+    follow: Option<FollowCommits<'a>>,
+    /// What the last look at the Git server gave.
+    commits: Option<Finding>,
 }
 
 impl<'a> Watcher<'a> {
@@ -313,6 +350,8 @@ impl<'a> Watcher<'a> {
             slow: None,
             data: None,
             start: None,
+            follow: None,
+            commits: None,
         })
     }
 
@@ -329,6 +368,8 @@ impl<'a> Watcher<'a> {
             slow: None,
             data: None,
             start: None,
+            follow: None,
+            commits: None,
         }
     }
 
@@ -348,6 +389,15 @@ impl<'a> Watcher<'a> {
     #[must_use]
     pub fn backing_up(mut self, start: StartBackup<'a>) -> Self {
         self.start = Some(start);
+        self
+    }
+
+    /// Also builds new commits, with this.
+    #[must_use]
+    pub fn following(mut self, follow: FollowCommits<'a>) -> Self {
+        self.follow = Some(follow);
+        // Nothing is known before the first look, which ends no problem from before.
+        self.commits = Some(Finding::new(follow::LABEL, Outcome::Unknown, ""));
         self
     }
 
@@ -384,6 +434,11 @@ impl<'a> Watcher<'a> {
         let (mut looks, complete) = self.looks();
         let (due, look) = self.schedule();
         looks.extend(look.map(|look| (schedule::LABEL.to_owned(), look)));
+        looks.extend(
+            self.commits
+                .iter()
+                .map(|finding| (finding.label.clone(), look_of(finding))),
+        );
         self.compare(looks, complete);
         self.memory.looked = self.machine.now();
         self.tell_all(&before, &mut log);
@@ -393,6 +448,11 @@ impl<'a> Watcher<'a> {
         // Last, so that everything above saw the stack before a backup may stop it.
         if let Some(moment) = due {
             self.back_up(moment, &mut log);
+        } else if let Some(follow) = self.follow {
+            // What it says is told at the next look, so a Git server that is slow holds up no other alert.
+            let seen = follow();
+            self.commits = seen.finding;
+            log.extend(seen.begun);
         }
         log
     }

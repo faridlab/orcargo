@@ -65,7 +65,7 @@ impl Asker {
         match self {
             Self::Person { id, .. } => Some(*id),
             Self::Key { person_id, .. } => Some(*person_id),
-            Self::Terminal { .. } | Self::WebKey | Self::Schedule => None,
+            Self::Terminal { .. } | Self::WebKey | Self::Schedule | Self::Commit => None,
         }
     }
 }
@@ -136,6 +136,8 @@ pub enum Asker {
     },
     /// Nobody: the times that were set for backups.
     Schedule,
+    /// Nobody: a new commit on the Git server of an app.
+    Commit,
 }
 
 impl Asker {
@@ -151,6 +153,7 @@ impl Asker {
             | Self::Key { name, .. } => name,
             Self::WebKey => "the key of the page",
             Self::Schedule => "the schedule",
+            Self::Commit => "a new commit",
         }
     }
 
@@ -204,7 +207,7 @@ impl Asker {
             Self::Key { id, .. } => {
                 matches!(began, Some(Self::Key { id: other, .. }) if other == id)
             }
-            Self::Schedule => false,
+            Self::Schedule | Self::Commit => false,
             Self::Terminal { .. } | Self::WebKey | Self::Person { .. } => true,
         }
     }
