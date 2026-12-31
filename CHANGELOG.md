@@ -15,11 +15,14 @@ break something, and says so here.
   `orcargo rollback --to <version>` starts one. You say whether the data stays or goes back to the backup of that version. When it does not work on the
   data as it is, the version that ran before starts again by itself. The page of the app has it too, in the card **Earlier versions**.
   See [back to an earlier version](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#back-to-an-earlier-version).
-
 - New commits go live by themselves: `orcargo serve` asks the Git server of an app once a minute, builds a new commit and updates to it. It is on for
   an app that you make with `orcargo create --git`, unless you add `--no-follow`. For any other app with a Git server `orcargo follow <app> on` switches it
   on. Going back to an earlier version pauses it.
   See [start from code in a folder](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#start-from-code-in-a-folder).
+
+**Better:**
+
+- `orcargo init` says when an env file named like the Compose file is there but not used.
 
 **Changed:**
 
