@@ -819,6 +819,10 @@ pub(crate) mod tests {
         /// What the look at the storage answers, one after another; the last one stays.
         pub(crate) looks: RefCell<Vec<&'static str>>,
         pub(crate) lines: RefCell<Vec<&'static str>>,
+        /// What a program that is given a text writes, on its output or as its trouble.
+        pub(crate) answer: RefCell<Result<String, String>>,
+        /// The texts that were given.
+        pub(crate) fed: RefCell<Vec<String>>,
         pub(crate) good: Cell<bool>,
         pub(crate) ran: RefCell<Vec<String>>,
         pub(crate) clock: Cell<u64>,
@@ -832,6 +836,8 @@ pub(crate) mod tests {
                 files: Local::new(folder),
                 looks: RefCell::new(vec!["0"]),
                 lines: RefCell::new(vec![SUMMARY]),
+                answer: RefCell::new(Ok(String::new())),
+                fed: RefCell::default(),
                 good: Cell::new(true),
                 ran: RefCell::default(),
                 clock: Cell::new(100),
@@ -863,8 +869,23 @@ pub(crate) mod tests {
                 stderr: "Stat(<config/>) returned error, retrying after 1.3s: Stat: the key serversecret is not known\nKilled\n".to_owned(),
             })
         }
-        fn feed(&self, _: &str, _: &[&str], _: &str, _: Duration) -> Result<Output, RunError> {
-            unreachable!("nothing is fed")
+        fn feed(
+            &self,
+            program: &str,
+            args: &[&str],
+            text: &str,
+            _: Duration,
+        ) -> Result<Output, RunError> {
+            self.ran
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            self.fed.borrow_mut().push(text.to_owned());
+            let answer = self.answer.borrow().clone();
+            Ok(Output {
+                success: answer.is_ok(),
+                stdout: answer.clone().unwrap_or_default(),
+                stderr: answer.err().unwrap_or_default(),
+            })
         }
         fn step(
             &self,

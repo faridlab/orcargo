@@ -915,6 +915,7 @@ mod tests {
                 files: None,
                 let_through: None,
                 backup: None,
+                by_itself: false,
             },
         )
         .unwrap();
@@ -1027,6 +1028,7 @@ mod tests {
                 files: None,
                 let_through: None,
                 backup: None,
+                by_itself: false,
             },
         )
         .unwrap();

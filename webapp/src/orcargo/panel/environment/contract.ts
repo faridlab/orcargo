@@ -47,7 +47,7 @@ export interface ReleaseRef {
 
 /** What a deployment adds to a job. All of it is left out by an older Orcargo. */
 export interface JobExtra {
-  origin?: "panel" | "terminal" | "schedule";
+  origin?: "panel" | "terminal" | "schedule" | "commit";
   /** Each stage it reached, with the moment it began, in seconds since 1970. */
   stages?: { stage: StageName; time: number }[];
   release?: ReleaseRef;

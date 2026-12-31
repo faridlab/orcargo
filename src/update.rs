@@ -877,7 +877,6 @@ pub fn update_to(
     {
         return Err(UpdateError::Refused);
     }
-    let let_through = change.allowed(to, &release)?;
 
     let started = machine.now();
     // The backup of an earlier attempt counts only while that attempt may have changed the database;
@@ -896,8 +895,9 @@ pub fn update_to(
         by: change.person.asker(),
         deployment: DeploymentId::of(machine),
         files: change.files.clone(),
-        let_through,
+        let_through: change.allowed(to, &release)?,
         backup: None,
+        by_itself: false,
     })?;
     change.settle();
 
@@ -1003,6 +1003,7 @@ pub fn install_of(
         files: change.files.clone(),
         let_through,
         backup: None,
+        by_itself: false,
     })?;
     change.settle();
     let result = change
@@ -1097,6 +1098,7 @@ fn take_back(
         files: change.files.clone(),
         let_through: None,
         backup: None,
+        by_itself: true,
     })?;
     // It ran before this change, and there is no other version to turn to.
     change.running_is_enough = true;
@@ -1349,6 +1351,7 @@ pub fn rollback(
         files: change.files.clone(),
         let_through: None,
         backup: named.clone(),
+        by_itself: false,
     })?;
     let steps: &[String] = if matches!(database, Database::Restore { .. }) {
         &restore

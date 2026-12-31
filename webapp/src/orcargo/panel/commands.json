@@ -422,6 +422,10 @@
         "name": "<name>"
       },
       {
+        "about": "New commits of the Git server do not go live by themselves",
+        "name": "--no-follow"
+      },
+      {
         "about": "The folder with the code and its Dockerfile; the current one when it is not given",
         "name": "<folder>"
       },
@@ -510,6 +514,36 @@
       {
         "about": "The page that answers while the app works, as its port and path, such as `3000/health`; `''` for none",
         "name": "--health <port/path>"
+      }
+    ],
+    "place": "panel"
+  },
+  {
+    "changes": true,
+    "examples": [
+      {
+        "about": "Do new commits go live by themselves",
+        "run": "follow <app>"
+      },
+      {
+        "about": "Build and start each new commit, also after going back to an earlier version",
+        "run": "follow <app> on"
+      },
+      {
+        "about": "Only a person starts a new version",
+        "run": "follow <app> off"
+      }
+    ],
+    "group": "release",
+    "name": "follow",
+    "options": [
+      {
+        "about": "The app, by its name or its number in `orcargo stacks`",
+        "name": "<app>"
+      },
+      {
+        "about": "Switch it on or off. Without this it only says how it is",
+        "name": "<switch>"
       }
     ],
     "place": "panel"

@@ -22,6 +22,7 @@ use crate::code_app::Entries;
 use crate::config::{self, Stack};
 use crate::copies;
 use crate::deploy::{Plan, Server};
+use crate::follow::{self, Following};
 use crate::git::Source;
 use crate::history;
 use crate::lock;
@@ -485,8 +486,22 @@ pub(crate) fn start_built(
 ) -> Result<(), String> {
     build::still_wanted(stack, machine, version).map_err(|error| error.to_string())?;
     // Read again: what the app says about its data can have changed since the build began.
-    let stack =
+    let mut stack =
         config::load(&stack.file, Some(&stack.environment)).map_err(|error| error.to_string())?;
+    if person.asker() == Some(Asker::Commit) {
+        // So can the choice of a person: they switched it off, or went back to an earlier version meanwhile.
+        match follow::state(&stack, machine).map_err(|error| error.to_string())? {
+            Following::On => {}
+            other => {
+                return Err(format!(
+                    "version {version} was built and not started: {}",
+                    other.sentence()
+                ))
+            }
+        }
+        // Whoever let new commits go live agreed to it, and nobody is there to ask.
+        stack.settings.confirm = false;
+    }
     build::start(&stack, machine, person, version).map_err(|error| error.to_string())
 }
 
@@ -505,6 +520,8 @@ pub enum Origin {
     Terminal,
     /// By the times that were set for backups.
     Schedule,
+    /// By a new commit on the Git server of the app.
+    Commit,
 }
 
 /// One line of the file. An older Orcargo skips the lines and fields that it does not know.
@@ -975,24 +992,53 @@ pub type Launch = Box<dyn Fn(&Stack, u64, &str, File) -> io::Result<()> + Send +
 /// # Errors
 /// Why it could not be started.
 pub fn scheduled_backup(stack: &Stack, machine: &dyn Machine, launch: &Launch) -> io::Result<bool> {
+    let order = Order::Change(ChangeOrder::Backup {});
+    let by = (&Asker::Schedule, Origin::Schedule);
+    by_itself(stack, machine, launch, SCHEDULED, &order, by, || Ok(()))
+}
+
+/// Starts a build of the newest commit that nobody ordered, as [`scheduled_backup`]. `note` runs once it is sure that
+/// no other change goes before it.
+///
+/// # Errors
+/// Why it could not be started.
+pub(crate) fn build_of_commit(
+    stack: &Stack,
+    machine: &dyn Machine,
+    launch: &Launch,
+    version: &Version,
+    note: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    let order = Order::Change(ChangeOrder::Build {
+        version: version.clone(),
+        git: true,
+    });
+    let by = (&Asker::Commit, Origin::Commit);
+    by_itself(stack, machine, launch, &order.title(), &order, by, note)
+}
+
+fn by_itself(
+    stack: &Stack,
+    machine: &dyn Machine,
+    launch: &Launch,
+    title: &str,
+    order: &Order,
+    (by, origin): (&Asker, Origin),
+    note: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     let jobs = Jobs::of(stack);
     if jobs.read(jobs.last()?)?.running {
         return Ok(false);
     }
-    let order = serde_json::to_string(&Order::Change(ChangeOrder::Backup {}))?;
-    let begun = jobs.begin(
-        SCHEDULED,
-        machine.now(),
-        Some(&Asker::Schedule),
-        Origin::Schedule,
-    );
+    let order = serde_json::to_string(order)?;
+    let begun = jobs.begin(title, machine.now(), Some(by), origin);
     let (number, file) = match begun {
         // Somebody on a page was faster.
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         begun => begun?,
     };
     let ours = file.try_clone()?;
-    if let Err(error) = launch(stack, number, &order, file) {
+    if let Err(error) = note().and_then(|()| launch(stack, number, &order, file)) {
         fail(&ours, machine.now(), &format!("cannot start it: {error}"))?;
         return Err(error);
     }
