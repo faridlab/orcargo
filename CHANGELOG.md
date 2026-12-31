@@ -17,7 +17,8 @@ break something, and says so here.
 - A webhook for an app from a Git server: `orcargo webhook <app> on` gives an address and a secret for GitHub, Gitea or Forgejo, and with `--token`
   takes the signing token of GitLab. A new commit then goes live without the wait of up to a minute. The message only makes Orcargo ask the Git server;
   the panel stays closed to the outside. It needs a public gateway on Linux, and one that is there has to be made anew once with
-  `orcargo gateway install --public`. See [start from code in a folder](docs/apps.md#start-from-code-in-a-folder).
+  `orcargo gateway install --public`. An owner also sets it on the page of the app, on the card **Code**, which says what is still missing.
+  See [start from code in a folder](docs/apps.md#start-from-code-in-a-folder).
 
 ## [0.18.0] - 2026-12-31
 

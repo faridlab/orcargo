@@ -1,7 +1,7 @@
 import { IconCopy, IconSearch } from "@tabler/icons-react";
 import { useState } from "react";
 import s from "../page.module.css";
-import { Button, PageHead } from "../parts";
+import { Button, PageHead, Words } from "../parts";
 import list from "./commands.json";
 
 type Command = {
@@ -43,14 +43,6 @@ const SCREENS: Record<string, { panel: string; screen: string }> = {
   stacks: { panel: "Stacks", screen: "stacks" },
   "gateway status": { panel: "Addresses", screen: "addresses" },
 };
-
-/** A sentence of the command line, with what stands between backticks as code. */
-function Words({ children }: { children: string }) {
-  return children.split("`").map((part, place) =>
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence keep their places
-    place % 2 === 1 ? <code key={place}>{part}</code> : part,
-  );
-}
 
 export function CopyCommand({ command }: { command: string }) {
   const [state, setState] = useState<"ready" | "copied" | "failed">("ready");

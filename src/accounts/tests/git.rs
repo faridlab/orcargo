@@ -173,6 +173,66 @@ fn an_owner_says_whether_new_commits_go_live_by_themselves() {
 }
 
 #[test]
+fn the_secret_of_a_webhook_is_in_the_answer_that_made_it_and_nowhere_else() {
+    let world = World::empty();
+    let ann = world.owner("ann");
+    let adam = world.add(&ann, "adam", Role::Admin);
+    let app = json!({ "name": "blog", "git": { "address": OPEN } });
+    let made = world.ok("POST", "apps/git", &ann, &app);
+    let number = &made["number"];
+    let path = format!("stacks/{number}/webhook");
+    let shown = || world.ok("GET", &path, &ann, &Value::Null);
+    assert_eq!(shown(), json!({ "webhook": null }));
+    assert_eq!(refused(&world, &path, &adam, &json!({ "on": true })).0, 403);
+
+    let first = world.ok("POST", &path, &ann, &json!({ "on": true }));
+    let first = first["secret"].as_str().unwrap();
+    assert_eq!(first.len(), 64);
+    let now = shown();
+    assert_eq!(now["webhook"]["addresses"], json!([]));
+    let missing = now["webhook"]["missing"][0].as_str().unwrap();
+    assert!(missing.contains("public gateway"), "{missing}");
+    let id = |file: &str| serde_json::from_str::<Value>(file).unwrap()["id"].clone();
+    let before = id(&kept(&world, number, "webhook.json"));
+
+    // Another secret at the same address, then the token of a server.
+    let second = world.ok("POST", &path, &ann, &json!({ "on": true }));
+    assert_ne!(second["secret"], first);
+    let (status, why) = refused(
+        &world,
+        &path,
+        &ann,
+        &json!({ "on": true, "token": "whsec_not-one-at-all" }),
+    );
+    assert_eq!(status, 400);
+    assert!(
+        why.contains("signing token") && !why.contains("not-one-at-all"),
+        "{why}"
+    );
+    let token = "whsec_c2VjcmV0IG9mIGEgdGVzdA==";
+    let set = world.ok("POST", &path, &ann, &json!({ "on": true, "token": token }));
+    assert_eq!(set, json!({ "secret": null }));
+    let file = kept(&world, number, "webhook.json");
+    assert!(file.contains(token));
+    assert_eq!(id(&file), before);
+
+    let activity = world.ok("GET", "activity", &ann, &Value::Null).to_string();
+    let git = world.ok("GET", &format!("stacks/{number}/git"), &ann, &Value::Null);
+    for text in [activity.clone(), shown().to_string(), git.to_string()] {
+        assert!(!text.contains(first) && !text.contains(token), "{text}");
+    }
+    assert!(activity.contains(&format!(r#""{number}: blog default, on""#)));
+
+    world.ok("POST", &path, &ann, &json!({ "on": false }));
+    assert_eq!(shown(), json!({ "webhook": null }));
+    // An app without a Git server has nobody to send one.
+    let image = json!({ "name": "site", "image": "nginx:1.28" });
+    let site = world.ok("POST", "apps/image", &ann, &image);
+    let site = format!("stacks/{}/webhook", site["number"]);
+    assert_eq!(refused(&world, &site, &ann, &json!({ "on": true })).0, 409);
+}
+
+#[test]
 fn only_an_app_from_code_takes_an_address_and_a_build_needs_one() {
     let world = World::empty();
     let ann = world.owner("ann");

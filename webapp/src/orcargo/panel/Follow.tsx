@@ -108,7 +108,8 @@ export function FollowNow({
 }
 
 /** A pause is ended by switching it on, so there it counts as off. */
-const isOn = ({ state }: Following) => state === "on" || state === "not_yet" || state === "waits";
+export const isOn = ({ state }: Following) =>
+  state === "on" || state === "not_yet" || state === "waits";
 
 export function FollowWindow({
   stack,

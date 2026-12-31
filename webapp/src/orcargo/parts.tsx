@@ -362,6 +362,14 @@ export function Detail({
   return <Sentence>{say(one.detail, one.outcome !== "ok") ?? ""}</Sentence>;
 }
 
+/** A sentence of the program, with what stands between backticks as code. */
+export function Words({ children }: { children: string }) {
+  return children.split("`").map((part, place) =>
+    // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one sentence keep their places
+    place % 2 === 1 ? <code key={place}>{part}</code> : part,
+  );
+}
+
 /** Something to take away from the page, with a button that copies it. */
 export function Copy({ label, value, long }: { label: string; value: string; long?: boolean }) {
   const [done, setDone] = useState<string | null>(null);

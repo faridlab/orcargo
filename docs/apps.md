@@ -186,9 +186,11 @@ orcargo webhook blog on --new-secret
 orcargo webhook blog off
 ```
 
+In the panel an owner finds the same on the page of the app, on the card **Code**: **Set up a webhook…**, once new commits go live by themselves.
+
 - **GitHub, Gitea, Forgejo:** add a webhook to the repository with this address and secret, for pushes only.
 - **GitLab** (19.0 or newer) makes a signing token itself. Give it the address first, then run `orcargo webhook blog on --token` and enter the
-  token; it does not show while you type. The older "secret token" of GitLab is sent as it is and is no signature, so it is not taken.
+  token, or press **Enter a GitLab token…** in the panel; it does not show while you type. The older "secret token" of GitLab is sent as it is and is no signature, so it is not taken.
 - A gateway that an older Orcargo made has to be made anew once: `orcargo gateway install --public`. It says so and asks; the names do not answer for
   a few seconds.
 - What the message says is not used. Orcargo asks the Git server itself, and for messages at most every ten seconds, so a false or an old one changes nothing.

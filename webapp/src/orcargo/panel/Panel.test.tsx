@@ -1961,6 +1961,60 @@ describe("an app from code", () => {
     expect(screen.getByRole("button", { name: "Switch this on…" })).toBeTruthy();
   });
 
+  const withWebhook = (state: string, webhook: object | null) => {
+    const follow = { state, version: null, since: null, why: null };
+    const git = { address: SSH, branch: null, key: null, token: false, follow };
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = { git };
+    server["GET stacks/3/webhook"] = { webhook };
+  };
+  const HOOK = "https://blog.example.com/.well-known/orcargo/hook/0123";
+
+  it("gets a webhook, and its secret is shown once", async () => {
+    withWebhook("on", null);
+    server["POST stacks/3/webhook"] = () => {
+      withWebhook("on", { addresses: [HOOK], missing: [] });
+      return { secret: "invented-secret" };
+    };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("It has no webhook.");
+    click("Set up a webhook…");
+    submit("Set up");
+    expect((await screen.findByLabelText<HTMLTextAreaElement>("Secret")).value).toBe(
+      "invented-secret",
+    );
+    expect(sent("POST stacks/3/webhook")[0]?.body).toEqual({ on: true });
+    await screen.findByText("It has a webhook.");
+    fireEvent.click(dialog().getByRole("button", { name: "I have copied it" }));
+    expect(screen.queryByLabelText("Secret")).toBeNull();
+    const address = screen.getByLabelText<HTMLTextAreaElement>("Address of the webhook");
+    expect(address.value).toBe(HOOK);
+    expect(deed("webhook", "3: blog default, on", "")).toBe("set the webhook of blog default");
+    expect(deed("webhook", "3: blog default, off", "")).toBe("removed the webhook of blog default");
+  });
+
+  it("says what a webhook still needs, takes the token of GitLab, and removes it", async () => {
+    withWebhook("off", {
+      addresses: [],
+      missing: ["a public gateway: `orcargo gateway install --public`"],
+    });
+    server["POST stacks/3/webhook"] = { secret: null };
+    await signedIn("owner", "#/stacks/3");
+    expect((await screen.findByText("orcargo gateway install --public")).tagName).toBe("CODE");
+    expect(screen.getByText(/Its messages start nothing/)).toBeTruthy();
+    click("Enter a GitLab token…");
+    type("Signing token", " whsec_invented ", dialog());
+    submit("Save the token");
+    await waitFor(() =>
+      expect(sent("POST stacks/3/webhook")[0]?.body).toEqual({ on: true, token: "whsec_invented" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    click("Remove the webhook…");
+    submit("Remove");
+    await waitFor(() => expect(sent("POST stacks/3/webhook")[1]?.body).toEqual({ on: false }));
+  });
+
   it("is made with what makes its new versions safe", async () => {
     server["POST apps/git"] = { number: 3, key: null };
     server["POST stacks/3/build"] = { id: 1 };

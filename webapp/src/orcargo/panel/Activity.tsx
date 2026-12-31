@@ -254,6 +254,11 @@ export function deed(what: string, about: string, person: string): string {
         ? `chose that only a person starts new versions of ${app}`
         : `chose that new commits of ${app} go live by themselves`;
     }
+    case "webhook": {
+      // "3: blog default, on"
+      const [, app = about, word = ""] = /^\d+: (.*), (on|off)$/.exec(about) ?? [];
+      return word === "off" ? `removed the webhook of ${app}` : `set the webhook of ${app}`;
+    }
     case "app_variable":
       return `changed the app variable ${about}`;
     default:
