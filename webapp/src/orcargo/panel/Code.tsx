@@ -14,6 +14,7 @@ import {
   SaidOfItself,
   UntilItIsBuilt,
 } from "./Entries";
+import { FollowNow, FollowWindow } from "./Follow";
 import { Field } from "./fields";
 import { GitFields, type GitNow, gitButton, useGit } from "./Git";
 import { go } from "./route";
@@ -105,10 +106,19 @@ export function Code({
   /** The change that is shown now. One that ended at once is seen only by its window being closed. */
   change?: number;
 }) {
-  const [open, setOpen] = useState<"zip" | "git" | "build" | "entries" | "finish" | null>(null);
+  const [open, setOpen] = useState<
+    "zip" | "git" | "build" | "follow" | "entries" | "finish" | null
+  >(null);
   const said = useLook(() => askEntries(stack.number), null);
   const entries = said.problem ? undefined : said.seen?.value;
-  const again = said.again;
+  const look = useLook(
+    () => send<{ git: GitNow | null }>(`stacks/${stack.number}/git`, "GET"),
+    null,
+  );
+  const again = () => {
+    said.again();
+    look.again();
+  };
   const now = `${changes}/${change ?? ""}`;
   const known = useRef(now);
   const reads = useRef(again);
@@ -118,10 +128,6 @@ export function Code({
     known.current = now;
     reads.current();
   }, [now]);
-  const look = useLook(
-    () => send<{ git: GitNow | null }>(`stacks/${stack.number}/git`, "GET"),
-    null,
-  );
   const git = look.seen?.value.git;
   const close = () => setOpen(null);
   const begun = (id: number) => go(`stacks/${stack.number}/change/${id}`);
@@ -157,6 +163,7 @@ export function Code({
             </p>
           </>
         ) : null}
+        {git ? <FollowNow following={git.follow} onChange={() => setOpen("follow")} /> : null}
         <div className={s.actions}>
           {git ? (
             <Button tone="main" onClick={() => setOpen("build")}>
@@ -180,6 +187,8 @@ export function Code({
         <NewVersionWindow stack={stack} entries={entries} onClose={close} />
       ) : open === "build" ? (
         <BuildWindow stack={stack} entries={entries} onClose={close} />
+      ) : open === "follow" && git ? (
+        <FollowWindow stack={stack} git={git} onClose={close} onSet={look.again} />
       ) : open === "entries" ? (
         <EntriesWindow number={stack.number} name={stack.name} onClose={close} onBegun={begun} />
       ) : open === "finish" && entries ? (

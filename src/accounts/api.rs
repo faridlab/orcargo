@@ -311,7 +311,11 @@ pub(crate) fn answer<M: Machine + Sync>(
         }
         (
             Some(accounts),
-            Endpoint::LookAtGit | Endpoint::GitApp | Endpoint::GitOf(_) | Endpoint::SetGit(_),
+            Endpoint::LookAtGit
+            | Endpoint::GitApp
+            | Endpoint::GitOf(_)
+            | Endpoint::SetGit(_)
+            | Endpoint::FollowGit(_),
         ) => accounts.git(request),
         (Some(accounts), Endpoint::CodeApp) => accounts.app_from_code(panel, request),
         (Some(accounts), Endpoint::BuildApp(number)) => {

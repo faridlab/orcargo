@@ -250,8 +250,7 @@ The rest of what builds do by themselves moved to 0.18.0, so that this could be 
 ## 0.18.0: new versions by themselves
 
 - [x] **6.5** Going back to one of the last five versions takes seconds; nothing is built again. `core`
-- [ ] **6.6** New commits go live by themselves: Orcargo asks the Git server every minute. This can be switched off. `build`
-  The terminal has it (`orcargo follow`); the page follows.
+- [x] **6.6** New commits go live by themselves: Orcargo asks the Git server every minute. This can be switched off. `build`
 - [ ] **6.7** A webhook that only says "look now". It is signed, and Orcargo then asks the Git server itself. `server`
   *Proof:* a request with a wrong signature, an old one sent again, and a very large one change nothing.
 - [ ] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"

@@ -266,6 +266,7 @@ the list of stacks; a page of folders has no addresses.
 | `POST apps/git` | owner | no | Make an app whose code is on a Git server. Requires a fresh confirmation |
 | `GET stacks/<id>/git` | owner | no | Where the app takes its code from, and the public half of its key. Never a token or the private half |
 | `POST stacks/<id>/git` | owner | no | Set that. Requires a fresh confirmation |
+| `POST stacks/<id>/follow` | owner | no | Let new commits of the app go live by themselves, or not. Whoever may push to the branch decides what runs from then on. Requires a fresh confirmation |
 | `GET stacks/<id>/variables` | owner | no | List variable names and whether each is secret |
 | `POST stacks/<id>/variables`, `DELETE stacks/<id>/variables` | owner | no | Set or remove a variable. Requires a fresh confirmation |
 | `GET stacks/<id>/backups` | viewer | yes | How many backup archives a catalogue app keeps, their size, and how many were chosen to stay |

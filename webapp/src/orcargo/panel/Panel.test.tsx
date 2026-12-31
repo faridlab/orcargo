@@ -1862,6 +1862,7 @@ describe("an app from code", () => {
       name: "blog",
       git: { address: SSH, branch: null, token: null, fingerprint: "SHA256:invented" },
       entries: { data: null, before: null, health: null },
+      follow: true,
     });
     expect(sent("POST stacks/3/build")).toEqual([]);
   });
@@ -1883,7 +1884,13 @@ describe("an app from code", () => {
     server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
     server["GET stacks/3/variables"] = [];
     server["GET stacks/3/git"] = {
-      git: { address: SSH, branch: "next", key: "ssh-ed25519 AAAA orcargo", token: false },
+      git: {
+        address: SSH,
+        branch: "next",
+        key: "ssh-ed25519 AAAA orcargo",
+        token: false,
+        follow: null,
+      },
     };
     server["POST stacks/3/build"] = { id: 4 };
     await signedIn("owner", "#/stacks/3");
@@ -1893,6 +1900,65 @@ describe("an app from code", () => {
     fireEvent.click(dialog().getByRole("button", { name: "Build and update" }));
     await waitFor(() => expect(location.hash).toBe("#/stacks/3/change/4"));
     expect(deed("git_set", "3: blog default", "")).toBe("set the Git server of blog default");
+  });
+
+  it("follows new commits unless the person takes the tick away", async () => {
+    server["POST apps/git"] = { number: 3, key: "ssh-ed25519 AAAA orcargo" };
+    await signedIn("owner");
+    await fromGit("https://git.example.com/team/blog.git");
+    const box = dialog().getByRole<HTMLInputElement>("checkbox", { name: /New commits go live/ });
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    submit("Build and start");
+    await waitFor(() => expect(sent("POST apps/git")[0]?.body).toMatchObject({ follow: false }));
+  });
+
+  it("says whether new commits go live, and an owner switches it", async () => {
+    const none = { version: null, since: null, why: null };
+    const git = { address: SSH, branch: "next", key: null, token: false };
+    const shows = (follow: object | null) => {
+      server["GET stacks/3/git"] = { git: { ...git, follow } };
+    };
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    shows({ ...none, state: "off" });
+    server["POST stacks/3/follow"] = () => {
+      shows({ ...none, state: "on" });
+      return {};
+    };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("New commits do not go live by themselves.");
+    click("Switch this on…");
+    expect(dialog().getByText(/Whoever may push to the branch/)).toBeTruthy();
+    submit("Switch on");
+    await screen.findByText("New commits go live by themselves.");
+    expect(sent("POST stacks/3/follow")[0]?.body).toEqual({ on: true });
+    click("Switch this off…");
+    submit("Switch off");
+    await waitFor(() => expect(sent("POST stacks/3/follow")[1]?.body).toEqual({ on: false }));
+    expect(deed("follow", "3: blog default, on", "")).toBe(
+      "chose that new commits of blog default go live by themselves",
+    );
+    expect(deed("follow", "3: blog default, off", "")).toBe(
+      "chose that only a person starts new versions of blog default",
+    );
+  });
+
+  it("says why new commits wait, and going on is one press", async () => {
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = {
+      git: {
+        address: SSH,
+        branch: null,
+        key: null,
+        token: false,
+        follow: { state: "paused", version: "20270115-080000", since: 1800000000, why: null },
+      },
+    };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText(/Somebody went back to 20270115-080000/);
+    expect(screen.getByRole("button", { name: "Switch this on…" })).toBeTruthy();
   });
 
   it("is made with what makes its new versions safe", async () => {
