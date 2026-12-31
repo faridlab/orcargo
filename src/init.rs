@@ -79,6 +79,8 @@ pub struct Found {
     pub env_file: Option<String>,
     /// Whether that env file is there now.
     pub env_file_there: bool,
+    /// An env file that belongs to the name of the Compose file but is not used.
+    pub unused_env_file: Option<String>,
     /// The example of the env file.
     pub example: Option<String>,
     /// The services Compose names.
@@ -108,10 +110,10 @@ impl Written {
         for found in &self.found {
             let env_file = match &found.env_file {
                 Some(file) if found.env_file_there => format!(", env file {file}"),
-                Some(file) => {
+                Some(file) if found.unused_env_file.is_none() => {
                     format!(", env file {file} (not there yet: make it from the example)")
                 }
-                None => String::new(),
+                Some(_) | None => String::new(),
             };
             // Writing to a String cannot fail.
             let _: std::fmt::Result = writeln!(
@@ -121,6 +123,15 @@ impl Written {
                 found.compose_file,
                 found.services.join(", ")
             );
+            if let Some(unused) = &found.unused_env_file {
+                let taken = match &found.env_file {
+                    Some(file) if found.env_file_there => format!("{file} was taken"),
+                    Some(file) => format!("no env file was taken ({file} is not there yet)"),
+                    None => "no env file was taken".to_owned(),
+                };
+                let _: std::fmt::Result =
+                    writeln!(text, "    {unused} is there but not used; {taken}");
+            }
         }
         for line in &self.left_out {
             let _: std::fmt::Result = writeln!(text, "  left out {line}");
@@ -256,6 +267,20 @@ fn suffix(file: &str) -> Option<&str> {
     (!suffix.is_empty() && !suffix.split('.').any(|part| part == "override")).then_some(suffix)
 }
 
+/// The env file that goes with a Compose file name: `.env.dev` for `compose.dev.yaml`,
+/// `.env.production` for `production.yml`. An example is never one.
+fn named_env_file(compose_file: &str) -> Option<String> {
+    if STANDARD.contains(&compose_file) {
+        return None;
+    }
+
+    let stem = compose_file
+        .strip_suffix(".yaml")
+        .or_else(|| compose_file.strip_suffix(".yml"))?;
+    let file = format!(".env.{}", suffix(compose_file).unwrap_or(stem));
+    (!EXAMPLES.contains(&file.as_str())).then_some(file)
+}
+
 /// Whether these file names contain a Compose file that `init` supports.
 #[must_use]
 pub fn has_compose(names: &[String]) -> bool {
@@ -314,6 +339,8 @@ fn look(
         (there(".env") || example.is_some()).then(|| ".env".to_owned())
     };
     let env_file_there = env_file.as_deref().is_some_and(there);
+    let unused_env_file = named_env_file(compose_file)
+        .filter(|file| there(file) && env_file.as_deref() != Some(file.as_str()));
     let stack = Stack {
         name: name.to_owned(),
         environment: environment.to_owned(),
@@ -336,6 +363,7 @@ fn look(
         compose_file: compose_file.to_owned(),
         env_file,
         env_file_there,
+        unused_env_file,
         example: example.map(ToOwned::to_owned),
         with_ports: project
             .services

@@ -12,6 +12,10 @@ break something, and says so here.
   data as it is, the version that ran before starts again by itself. The page of the app has it too, in the card **Earlier versions**.
   See [back to an earlier version](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#back-to-an-earlier-version).
 
+**Better:**
+
+- `orcargo init` says when an env file named like the Compose file is there but not used.
+
 **Changed:**
 
 - After an update of an app from code that ended well, Orcargo removes the images it built for older versions. The version in use and the five before it stay.
