@@ -720,6 +720,9 @@ fn notes_of(
     let mut notes = row.map_or_else(Vec::new, |row| in_the_way(host, gathered, row));
     notes.extend(super::left_out(skipped));
     if let Some(row) = row.filter(|row| row.state == "running") {
+        if row.is_cut_off() {
+            notes.push(docker::cut_off(row.https.is_some()));
+        }
         // Docker's words are left out: a note is read by everybody who signs in.
         let (closed, _) = super::closed_to(host, row.https.is_some(), rows, plan, row);
         notes.extend(closed.into_iter().map(|(network, why)| {
