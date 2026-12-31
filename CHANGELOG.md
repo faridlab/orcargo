@@ -5,6 +5,13 @@ break something, and says so here.
 
 ## [Unreleased]
 
+**Fixed:**
+
+- The gateway stopped answering on every address once it joined the network of a stack whose name comes before `orcargo-gateway` in the alphabet,
+  such as `blog_default`, and of every app that was made in the panel. **If you use the gateway, make it anew once:** `orcargo gateway install`, or
+  `orcargo gateway install --public` for a public one. It asks first; the addresses do not answer for a few seconds, and the certificates stay.
+  Until then `orcargo gateway status` and the alerts say when a gateway is cut off.
+
 ## [0.18.0] - 2026-12-31
 
 New commits go live by themselves, and an app goes back to one of its last five versions without a build.

@@ -182,7 +182,8 @@ fn remove_networks(
     for network in networks {
         let name = message_of(settings, &network.name);
         // The gateway's own network is never an app's, whatever labels it carries.
-        let gateways = network.name == gateway::NAME || network.has_label(gateway::MARK);
+        let gateways = [gateway::NETWORK, gateway::NETWORK_BEFORE].contains(&network.name.as_str())
+            || network.has_label(gateway::MARK);
         let line = match network.state {
             NetworkState::Unproven => format!(
                 "The network {name} stays: nothing shows that Compose made it for this app alone."

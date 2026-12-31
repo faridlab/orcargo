@@ -26,6 +26,8 @@ struct Found {
     container: Option<docker::Row>,
     volume: bool,
     network: bool,
+    /// The network that an older Orcargo made for the gateway is still there.
+    network_before: bool,
     rows: Vec<docker::Row>,
 }
 
@@ -42,7 +44,8 @@ fn find_ours(host: &dyn Machine, mark: &str) -> Result<Found, GatewayError> {
         }
     }
     let volume = docker::volume(host).map_err(GatewayError::Docker)?;
-    let network = docker::network(host).map_err(GatewayError::Docker)?;
+    let network = docker::network(host, docker::NETWORK).map_err(GatewayError::Docker)?;
+    let before = docker::network(host, docker::NETWORK_BEFORE).map_err(GatewayError::Docker)?;
     // The network first: a gateway that was removed leaves its volume, and only that.
     for (kind, owner, elsewhere) in [
         (
@@ -50,6 +53,7 @@ fn find_ours(host: &dyn Machine, mark: &str) -> Result<Found, GatewayError> {
             &network,
             GatewayError::Elsewhere as fn(String) -> GatewayError,
         ),
+        ("network", &before, GatewayError::Elsewhere),
         ("volume", &volume, GatewayError::VolumeElsewhere),
     ] {
         match owner.as_deref() {
@@ -62,6 +66,7 @@ fn find_ours(host: &dyn Machine, mark: &str) -> Result<Found, GatewayError> {
         container,
         volume: volume.is_some(),
         network: network.is_some(),
+        network_before: before.is_some(),
         rows,
     })
 }
@@ -199,7 +204,10 @@ fn agree(
         format!("Orcargo will {make}:"),
         format!("  a container `{name}` from {}", docker::IMAGE),
         format!("  a volume `{name}` for its certificates and its last configuration"),
-        format!("  a network `{name}` of its own, where visitors come in"),
+        format!(
+            "  a network `{}` of its own, where visitors come in",
+            docker::NETWORK
+        ),
         "Docker starts the container again by itself unless you stop it.".to_owned(),
     ];
     if let Some(https) = kind.https {
@@ -258,7 +266,10 @@ pub fn install<M: Machine + Send + 'static>(
     let kind = kind(wanted, old, &state)?;
     let running = old.filter(|row| row.state == "running");
     let runs = running.is_some_and(|row| row.port == Some(kind.port) && row.https == kind.https);
-    if runs && old.is_some_and(|row| row.image == docker::IMAGE) {
+    let current = |row: &docker::Row| {
+        row.image == docker::IMAGE && row.networks.iter().any(|one| one == docker::NETWORK)
+    };
+    if runs && old.is_some_and(current) {
         person.show("The gateway runs already; applying what changed.");
         remember(data, host, &kind)?;
         return apply(data, host, projects, Round::Now);
@@ -285,7 +296,7 @@ pub fn install<M: Machine + Send + 'static>(
         if let Err(why) = docker::make_network(host, mark) {
             // Somebody may have made it meanwhile; whose it is says what to tell.
             find_ours(host, mark)?;
-            if docker::network(host)
+            if docker::network(host, docker::NETWORK)
                 .map_err(GatewayError::Docker)?
                 .is_none()
             {
@@ -318,6 +329,15 @@ pub fn install<M: Machine + Send + 'static>(
             address,
         };
         start(host, &made, &empty, person)?;
+        if found.network_before {
+            // It holds nothing any more, and does no harm where it cannot go.
+            if let Err(why) = docker::remove_network(host, docker::NETWORK_BEFORE) {
+                person.show(&format!(
+                    "The network `{}` of the gateway before stays: {why}",
+                    docker::NETWORK_BEFORE
+                ));
+            }
+        }
     }
     remember(data, host, &kind)?;
     person.show(&if kind.https.is_some() {
@@ -396,13 +416,18 @@ pub fn remove(
 ) -> Result<(), GatewayError> {
     let mark = docker::mark_of(data).ok_or(GatewayError::Folder)?;
     let found = find_ours(host, mark)?;
-    if found.container.is_none() && !found.network {
+    if found.container.is_none() && !found.network && !found.network_before {
         person.show("There is no gateway.");
     } else if Store::existing(data)?.is_none() {
         let name = docker::NAME;
         person.show(&format!(
             "Nothing was removed: this data folder has no database. `docker rm -f {name}` and `docker network rm \
-             {name}` remove what is left."
+             {}` remove what is left.",
+            if found.network {
+                docker::NETWORK
+            } else {
+                docker::NETWORK_BEFORE
+            }
         ));
         return Ok(());
     } else {
@@ -421,8 +446,13 @@ pub fn remove(
         docker::remove(host, &container.id).map_err(GatewayError::Docker)?;
         person.show("The gateway is removed and has left every network.");
     }
-    if found.network {
-        docker::remove_network(host).map_err(GatewayError::Docker)?;
+    for (name, there) in [
+        (docker::NETWORK, found.network),
+        (docker::NETWORK_BEFORE, found.network_before),
+    ] {
+        if there {
+            docker::remove_network(host, name).map_err(GatewayError::Docker)?;
+        }
     }
     if found.volume {
         let name = docker::NAME;
@@ -906,6 +936,9 @@ impl Served {
                 "the gateway of this machine belongs to another data folder, or is not Orcargo's"
                     .to_owned(),
             ),
+            Some(row) if row.state == "running" && row.is_cut_off() => {
+                not(Outcome::Fail, docker::cut_off(row.https.is_some()))
+            }
             Some(row) if row.state == "running" => Self::Running {
                 public: row.https.is_some(),
             },

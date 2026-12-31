@@ -67,6 +67,10 @@ Docker 27, Compose 5 and Caddy 2.11 on 2026-12-26; what follows comes from that.
   gateway for the name of another, on every address the gateway has, and gets no answer. Docker Desktop and the like let a
   container reach what listens on the loopback address of the computer (`host.docker.internal`), the gateway's port included: on
   such a computer the stacks are not kept apart from each other in this way.
+- **The gateway's own network is called `0-orcargo-gateway`, because its name has to come first.** Of all networks of a container, Docker leads
+  the published ports to the one whose name comes first in the alphabet. With the name `orcargo-gateway`, which it had until 0.18.0, every address
+  stopped answering as soon as the gateway joined `blog_default` or the network of an app of the panel. Tried with Docker 27.5, 28.5 and 29.10. `install` makes an older gateway
+  anew, and `status`, `check` and `serve` tell when one is cut off.
 - A service with several containers gets the visitors spread over them. One on the network of the host cannot have an address, and
   `gateway status` says so.
 - A network that several stacks share is left only when no address needs it any more.

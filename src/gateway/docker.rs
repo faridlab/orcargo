@@ -16,6 +16,11 @@ use crate::settings::Settings;
 
 /// The name of the container, of its volume and of its network. A machine has one gateway.
 pub const NAME: &str = "orcargo-gateway";
+/// The gateway's own network, where its visitors come in. Of all networks of a container, Docker leads the published
+/// ports to the one whose name comes first in the alphabet, so this name comes before those of Compose.
+pub const NETWORK: &str = "0-orcargo-gateway";
+/// The name of that network until 0.18.0.
+pub const NETWORK_BEFORE: &str = NAME;
 /// The Caddy that runs, pinned by a digest that covers both processors.
 pub const IMAGE: &str =
     "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7";
@@ -67,6 +72,26 @@ pub struct Row {
     pub ports: String,
     /// The https port a public gateway of ours was made for; nothing for a local one.
     pub https: Option<NonZeroU16>,
+}
+
+impl Row {
+    /// Whether Docker leads the visitors of this gateway into the network of a stack, where it does not listen. It
+    /// happens to one that an older Orcargo made.
+    #[must_use]
+    pub fn is_cut_off(&self) -> bool {
+        let first = self.networks.iter().min();
+        first.is_some_and(|first| ![NETWORK, NETWORK_BEFORE].contains(&first.as_str()))
+    }
+}
+
+/// What to say about a gateway that is cut off.
+#[must_use]
+pub fn cut_off(public: bool) -> String {
+    let public = if public { " --public" } else { "" };
+    format!(
+        "no visitor reaches the gateway since it joined the network of a stack; `orcargo gateway install{public}` makes it \
+         anew, which ends that"
+    )
 }
 
 fn said(text: &str) -> String {
@@ -380,10 +405,10 @@ pub fn load(machine: &dyn Machine, config: &str) -> Result<(), String> {
     fed(machine, &["exec", "-i", NAME, "sh", "-c", &script], config).map(drop)
 }
 
-/// The mark of the volume or network of our name: nothing when there is none, empty when it is not
+/// The mark of the volume or network of this name: nothing when there is none, empty when it is not
 /// ours.
-fn mark(machine: &dyn Machine, kind: &str) -> Result<Option<String>, String> {
-    let filter = format!("name={NAME}");
+fn mark(machine: &dyn Machine, kind: &str, wanted: &str) -> Result<Option<String>, String> {
+    let filter = format!("name={wanted}");
     let format = format!("{{{{json .Name}}}}\t{}", label(MARK));
     let args = [kind, "ls", "--filter", &filter, "--format", &format];
     Ok(output(machine, &args, QUICK)?
@@ -391,20 +416,20 @@ fn mark(machine: &dyn Machine, kind: &str) -> Result<Option<String>, String> {
         .lines()
         .filter_map(|line| line.split_once('\t'))
         .filter_map(|(name, mark)| Some((text(name)?, text(mark)?)))
-        .find(|(name, _)| name == NAME)
+        .find(|(name, _)| name == wanted)
         .map(|(_, mark)| mark))
 }
 
 /// # Errors
 /// What Docker says.
 pub fn volume(machine: &dyn Machine) -> Result<Option<String>, String> {
-    mark(machine, "volume")
+    mark(machine, "volume", NAME)
 }
 
 /// # Errors
 /// What Docker says.
-pub fn network(machine: &dyn Machine) -> Result<Option<String>, String> {
-    mark(machine, "network")
+pub fn network(machine: &dyn Machine, name: &str) -> Result<Option<String>, String> {
+    mark(machine, "network", name)
 }
 
 /// # Errors
@@ -425,7 +450,7 @@ pub fn make_network(machine: &dyn Machine, data: &str) -> Result<(), String> {
     for third in OWN_NETWORKS {
         let subnet = format!("10.213.{third}.0/29");
         let args = [
-            "network", "create", "--subnet", &subnet, "--label", &mark, NAME,
+            "network", "create", "--subnet", &subnet, "--label", &mark, NETWORK,
         ];
         match output(machine, &args, CHANGE) {
             Ok(_) => return Ok(()),
@@ -442,8 +467,8 @@ pub fn make_network(machine: &dyn Machine, data: &str) -> Result<(), String> {
 /// # Errors
 /// What Docker says, or that the network has no range to read.
 pub fn own_address(machine: &dyn Machine) -> Result<Ipv4Addr, String> {
-    let all = subnets(machine, &BTreeSet::from([NAME]))?;
-    all.get(NAME)
+    let all = subnets(machine, &BTreeSet::from([NETWORK]))?;
+    all.get(NETWORK)
         .into_iter()
         .flatten()
         .find_map(|subnet| {
@@ -451,7 +476,7 @@ pub fn own_address(machine: &dyn Machine) -> Result<Ipv4Addr, String> {
             let base: Ipv4Addr = base.parse().ok()?;
             u32::from(base).checked_add(2).map(Ipv4Addr::from)
         })
-        .ok_or_else(|| format!("the network {NAME} has no range of addresses"))
+        .ok_or_else(|| format!("the network {NETWORK} has no range of addresses"))
 }
 
 /// Downloads the image when it is not on this machine.
@@ -569,7 +594,7 @@ pub fn create(machine: &dyn Machine, made: &Made<'_>, ipv6: bool) -> Result<Stri
         "--log-driver",
         "local",
         "--network",
-        NAME,
+        NETWORK,
         "--ip",
         &address,
         "--sysctl",
@@ -628,8 +653,8 @@ pub fn remove(machine: &dyn Machine, id: &str) -> Result<(), String> {
 
 /// # Errors
 /// What Docker says.
-pub fn remove_network(machine: &dyn Machine) -> Result<(), String> {
-    output(machine, &["network", "rm", NAME], CHANGE).map(drop)
+pub fn remove_network(machine: &dyn Machine, name: &str) -> Result<(), String> {
+    output(machine, &["network", "rm", name], CHANGE).map(drop)
 }
 
 /// The networks a gateway of Orcargo's is in; nothing when there is none, when the container of that
@@ -664,7 +689,7 @@ fn networks(machine: &dyn Machine) -> Result<Vec<String>, String> {
     }
     Ok(networks
         .split(',')
-        .filter(|name| !name.is_empty() && *name != NAME)
+        .filter(|name| !name.is_empty() && ![NETWORK, NETWORK_BEFORE].contains(name))
         .map(str::to_owned)
         .collect())
 }
@@ -718,4 +743,24 @@ pub fn listener(machine: &dyn Machine, port: NonZeroU16) -> Option<String> {
 pub fn mark_of(data: &Path) -> Option<&str> {
     data.to_str()
         .filter(|text| !text.chars().any(char::is_control))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_own_network_comes_before_those_of_compose() {
+        for project in ["0", "00", "0a", "a", "blog", "orcargo-app-0123"] {
+            assert!(*NETWORK < *format!("{project}_default"), "{project}");
+        }
+        let gateway = |networks: &[&str]| Row {
+            networks: networks.iter().map(|&name| name.to_owned()).collect(),
+            ..Row::default()
+        };
+        assert!(!gateway(&[NETWORK, "blog_default"]).is_cut_off());
+        // As an older Orcargo made it: it depends on the name of the stack.
+        assert!(!gateway(&[NETWORK_BEFORE, "shop_default"]).is_cut_off());
+        assert!(gateway(&[NETWORK_BEFORE, "blog_default"]).is_cut_off());
+    }
 }

@@ -71,8 +71,20 @@ struct State {
     names_fail: Option<&'static str>,
     /// The address of the container of the stack, when it is not the usual one.
     moved: Option<&'static str>,
+    /// The gateway was made by an older Orcargo.
+    old: bool,
     /// The host name of the container of the stack.
     hostname: Option<&'static str>,
+}
+
+impl State {
+    fn own_network(&self) -> &'static str {
+        if self.old {
+            "orcargo-gateway"
+        } else {
+            "0-orcargo-gateway"
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -193,7 +205,7 @@ impl Machine for Docker {
                     "what\tis this\n".clone_into(&mut rows);
                 }
                 if !state.mark.is_empty() {
-                    let networks = ["orcargo-gateway".to_owned()]
+                    let networks = [state.own_network().to_owned()]
                         .into_iter()
                         .chain(state.joined.clone())
                         .collect::<Vec<_>>()
@@ -239,8 +251,8 @@ impl Machine for Docker {
                 Some(why) => failed(why),
                 None => said("c1\tshop_default=172.20.0.2,\n"),
             },
-            ["network", "inspect", .., "orcargo-gateway"] => {
-                said("orcargo-gateway\t10.213.217.0/29,\n")
+            ["network", "inspect", .., "0-orcargo-gateway"] => {
+                said("0-orcargo-gateway\t10.213.217.0/29,\n")
             }
             ["network", "inspect", ..] => said("shop_default\t172.20.0.0/16,\n"),
             ["network", "connect", .., network, _]
@@ -261,7 +273,7 @@ impl Machine for Docker {
                 row(&["orcargo-gateway", data])
             })),
             ["network", "create", ..] if state.outrun => {
-                failed("Error response from daemon: network with name orcargo-gateway already exists")
+                failed("Error response from daemon: network with name 0-orcargo-gateway already exists")
             }
             ["network", "ls", ..]
             | ["image", "inspect", ..]
@@ -593,6 +605,35 @@ fn what_is_not_ours_or_not_there_is_left_alone() {
     test.set(|state| state.calls.clear());
     test.apply();
     assert_eq!(test.set(|state| state.calls.len()), 0);
+}
+
+/// Docker leads the published ports to the network whose name comes first.
+#[test]
+fn an_older_gateway_that_no_visitor_reaches_any_more_is_told() {
+    let mut test = Test::new("cut-off");
+    test.set(|state| state.joined = vec!["blog_default".to_owned()]);
+    assert_eq!(test.apply().problems, Vec::<String>::new());
+
+    test.set(|state| {
+        state.old = true;
+        state.joined = vec!["blog_default".to_owned()];
+    });
+    let problems = test.apply().problems.join("\n");
+    assert!(
+        problems.contains("no visitor reaches the gateway"),
+        "{problems}"
+    );
+    let stack = loaded_stack(&test);
+    let says = |test: &Test| {
+        test.set(|state| state.joined = vec!["blog_default".to_owned()]);
+        let data = test.data();
+        gateway::running(&stack, &test.docker, Some(&data))
+            .unwrap()
+            .outcome
+    };
+    assert_eq!(says(&test), Outcome::Fail);
+    test.set(|state| state.old = false);
+    assert_eq!(says(&test), Outcome::Ok);
 }
 
 #[test]

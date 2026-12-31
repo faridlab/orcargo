@@ -751,6 +751,9 @@ impl Carried<'_> {
             let public = gateway.https.is_some();
             self.applied.problems = troubles(&plan, Some(public));
             self.applied.problems.extend(left_out(*unread));
+            if gateway.is_cut_off() {
+                self.applied.problems.push(docker::cut_off(public));
+            }
             self.applied.problems.append(&mut waiting.clone());
             let asked = (&*self.gathered, &mut *projects, limit);
             let (closed, said) = closed_to(self.host, public, rows, &plan, gateway);
@@ -1138,7 +1141,8 @@ fn leave(
         .map(|upstream| upstream.network.as_str())
         .collect();
     for network in joined {
-        if network == docker::NAME || network == "bridge" || needed.contains(network.as_str()) {
+        let own = [docker::NETWORK, docker::NETWORK_BEFORE, "bridge"].contains(&network.as_str());
+        if own || needed.contains(network.as_str()) {
             continue;
         }
         match docker::disconnect(host, network) {
