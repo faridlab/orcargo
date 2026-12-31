@@ -226,16 +226,46 @@ answers["GET stacks/1/restore-points"] = points("2.4.1",
   [ofShop, null, "2.4.1"], [ofShop + DAY, null, "2.4.1"], [ofShop + 2 * DAY, null, "2.4.1"], [ofShop + 3 * DAY, null, "2.3.0", old("2.3.0", "2.4.1")]);
 answers["GET stacks/4/restore-points"] = points("17.2", ...Array.from({ length: 14 }, (_, at) => [ofNotes + at * 12 * HOUR, 64e6 - at * 4e5, "17.2"]));
 
+/** An app from the code on a Git server. It is only in the pictures about it, so the list of stacks stays short in the others. */
+const site = {
+  number: 6, name: "site", environment: "default", version: "20261230-101500", managed: true, can_update: true, can_backup: true, backup_stops_app: true,
+  can_restore: true, from_code: true, versions: true,
+};
+reports[6] = {
+  outcome: "ok",
+  services: [service("site", "app", site.version, { since: "Up 3 hours (healthy)" })],
+  findings: [disk, finding("new commits", "each new commit goes live by itself")],
+};
+const earlier = (version, started, backup, refused = null) => ({ version, started: now - started, backup: now - backup, refused });
+Object.assign(answers, {
+  "GET stacks/6/versions": {
+    format: 1, version: site.version, data: true, blocked: null,
+    earlier: [earlier("20261229-164210", 22 * HOUR, 3.4 * HOUR), earlier("20261228-090500", 2.2 * DAY, 22 * HOUR), earlier("20261227-143012", 3 * DAY, 2.2 * DAY)],
+  },
+  "GET stacks/6/restore-points": points(site.version, [3.4 * HOUR, 12e6, "20261229-164210"]),
+  "GET stacks/6/backups": { archives: 3, bytes: 0.04 * GB, unfinished: 0, unfinished_bytes: 0, keep: null, least: 2, most: 1000, times: [], next: null },
+  "GET stacks/6/entries": { data: "/data", before: "./migrate", health: "3000/health", moving: null },
+  "GET stacks/6/git": {
+    git: {
+      address: "git@git.example.com:team/site.git", branch: null, token: false, key: `ssh-ed25519 ${"Example".repeat(9)} orcargo`,
+      follow: { state: "on", version: null, since: null, why: null },
+    },
+  },
+  "GET stacks/6/variables": [],
+});
+/** The stacks that a picture shows. */
+let shownStacks = stacks;
+
 /** What the page is asked to be: the panel of people, or the page of `orcargo web`. */
 let mode = "people";
 const unknown = new Set();
 
 function answer(method, path) {
   if (path === "hello") return { mode, setup: false };
-  const listed = mode === "key" ? [stacks[0]] : stacks;
+  const listed = mode === "key" ? [stacks[0]] : shownStacks;
   if (method === "GET" && path === "stacks") return listed;
   const [, number, what] = /^stacks\/(\d+)\/(\w+)/.exec(path) ?? [];
-  const { name, environment } = stacks[number - 1] ?? {};
+  const { name, environment } = shownStacks[number - 1] ?? {};
   if (what === "status") return { name, environment, ...reports[number] };
   if (what === "usage") return usage.filter((one) => one.name.startsWith(`${name}-`));
   if (what === "logs") return logs;
@@ -356,6 +386,20 @@ const pictures = {
       for (const [at, text] of ["blog", "/data", "./migrate", "3000/health"].entries()) await fill(typed, text, at);
     },
   },
+  versions: {
+    path: "stacks/6", height: 860, apps: [site], before: async () => {
+      await see("Earlier versions");
+      await run('document.querySelector("[aria-label=\\"Go back to version 20261229-164210\\"]").click()');
+      await see("What should happen to it?");
+      await run('document.querySelector("dialog input[type=radio]").click()');
+    },
+  },
+  commits: {
+    path: "stacks/6", height: 860, apps: [site], before: async () => {
+      await see("New commits go live by themselves.");
+      await run('[...document.querySelectorAll("main h2")].find((one) => one.innerText === "Code").scrollIntoView(); scrollBy(0, -40)');
+    },
+  },
   activity: { path: "activity", height: 860, before: () => see("Scheduled backup") },
   disk: { path: "disk", height: 860, before: () => see("ghcr.io/example/shop:2.3.0") },
   commands: { path: "commands", height: 860, before: async () => { await see("orcargo"); await fill("main select", "production"); } },
@@ -381,9 +425,10 @@ try {
   }` });
   await tell("Page.addScriptToEvaluateOnNewDocument", { source: 'if (location.protocol === "http:") localStorage.setItem("orcargo.session", "invented"), localStorage.setItem("orcargo.key", "00")' });
   for (const name of chosen.length ? chosen : Object.keys(pictures)) {
-    const { path, width = 1200, height, before, mode: kindOfPage = "people", workspace: shown = null } = pictures[name];
+    const { path, width = 1200, height, before, mode: kindOfPage = "people", workspace: shown = null, apps = [] } = pictures[name];
     mode = kindOfPage;
     answers["GET workspace"] = shown;
+    shownStacks = [...stacks, ...apps];
     const size = (tall) => tell("Emulation.setDeviceMetricsOverride", { width, height: tall, deviceScaleFactor: 2, mobile: width < 700 });
     await size(height ?? 900);
     await tell("Page.navigate", { url: "about:blank" });
