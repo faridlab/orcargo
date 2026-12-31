@@ -160,7 +160,7 @@ pub(super) fn git_refusal(error: &GitError) -> Refusal {
     refuse(status, error.to_string())
 }
 
-fn follow_refusal(error: &FollowError) -> Refusal {
+pub(super) fn follow_refusal(error: &FollowError) -> Refusal {
     match error {
         FollowError::Git(error) => git_refusal(error),
         FollowError::NoServer => refuse(
@@ -263,14 +263,7 @@ impl Accounts {
             }
             Endpoint::GitOf(number) => self.source_of(number),
             Endpoint::SetGit(number) => {
-                self.change(|change, now| {
-                    change.may_edit_app(by, now)?;
-                    if change.managed_app(number)? {
-                        Ok(())
-                    } else {
-                        Err(AccessError::NotFound)
-                    }
-                })?;
+                self.may_edit(by, number)?;
                 let place: Place = read(request.body)?;
                 let stack = self.app_of_code(number)?;
                 let ready = self.ready(place, Some(&stack))?;
@@ -287,6 +280,8 @@ impl Accounts {
                 })
             }
             Endpoint::FollowGit(number) => self.follow(by, number, request.body),
+            Endpoint::WebhookOf(number) => self.webhook_of(number),
+            Endpoint::SetWebhook(number) => self.set_webhook(by, number, request.body),
             _ => Err(unknown()),
         }
     }
@@ -328,8 +323,8 @@ impl Accounts {
         })
     }
 
-    /// Lets new commits of an app go live by themselves, or not any more.
-    fn follow(&self, by: SessionId, number: Number, body: &str) -> Answer {
+    /// Whether this session may change an app of the panel now.
+    pub(super) fn may_edit(&self, by: SessionId, number: Number) -> Result<(), Refusal> {
         self.change(|change, now| {
             change.may_edit_app(by, now)?;
             if change.managed_app(number)? {
@@ -337,7 +332,12 @@ impl Accounts {
             } else {
                 Err(AccessError::NotFound)
             }
-        })?;
+        })
+    }
+
+    /// Lets new commits of an app go live by themselves, or not any more.
+    fn follow(&self, by: SessionId, number: Number, body: &str) -> Answer {
+        self.may_edit(by, number)?;
         let Follow { on } = read(body)?;
         let stack = self.app_of_code(number)?;
         let machine = self.messenger.as_ref();

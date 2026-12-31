@@ -93,6 +93,8 @@ what! {
     GitSet = "git_set",
     /// Whether new commits of an app go live by themselves was chosen.
     Follow = "follow",
+    /// An app was given a webhook, or its webhook another secret, or it was taken away.
+    Webhook = "webhook",
     /// How many backup archives an app keeps was chosen.
     BackupsKept = "backups_kept",
     /// When backups of an app are made by themselves was chosen.

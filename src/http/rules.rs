@@ -114,6 +114,9 @@ pub(crate) enum Endpoint {
     SetGit(Number),
     /// Whether new commits go live by themselves.
     FollowGit(Number),
+    /// Where the Git server of an app says that there is a new commit.
+    WebhookOf(Number),
+    SetWebhook(Number),
     AppVariables(Number),
     SetAppVariable(Number),
     RemoveAppVariable(Number),
@@ -295,6 +298,15 @@ pub(crate) const ADDRESSES: &[Address] = &[
     (Method::POST, "stacks/*/follow", person(Role::Owner), |id| {
         Endpoint::FollowGit(Number(id))
     }),
+    (Method::GET, "stacks/*/webhook", person(Role::Owner), |id| {
+        Endpoint::WebhookOf(Number(id))
+    }),
+    (
+        Method::POST,
+        "stacks/*/webhook",
+        person(Role::Owner),
+        |id| Endpoint::SetWebhook(Number(id)),
+    ),
     (
         Method::GET,
         "stacks/*/variables",

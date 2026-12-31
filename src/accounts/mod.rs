@@ -11,6 +11,7 @@ mod entries;
 mod git;
 #[cfg(test)]
 mod tests;
+mod webhook;
 
 use std::io;
 use std::path::{Path, PathBuf};

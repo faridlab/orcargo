@@ -14,10 +14,11 @@ import {
   SaidOfItself,
   UntilItIsBuilt,
 } from "./Entries";
-import { FollowNow, FollowWindow } from "./Follow";
+import { FollowNow, FollowWindow, isOn } from "./Follow";
 import { Field } from "./fields";
 import { GitFields, type GitNow, gitButton, useGit } from "./Git";
 import { go } from "./route";
+import { Webhook } from "./Webhook";
 
 /** The most that the server takes. */
 const MOST = 200_000_000;
@@ -163,7 +164,12 @@ export function Code({
             </p>
           </>
         ) : null}
-        {git ? <FollowNow following={git.follow} onChange={() => setOpen("follow")} /> : null}
+        {git ? (
+          <>
+            <FollowNow following={git.follow} onChange={() => setOpen("follow")} />
+            <Webhook stack={stack} following={git.follow ? isOn(git.follow) : false} />
+          </>
+        ) : null}
         <div className={s.actions}>
           {git ? (
             <Button tone="main" onClick={() => setOpen("build")}>

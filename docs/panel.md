@@ -267,6 +267,8 @@ the list of stacks; a page of folders has no addresses.
 | `GET stacks/<id>/git` | owner | no | Where the app takes its code from, and the public half of its key. Never a token or the private half |
 | `POST stacks/<id>/git` | owner | no | Set that. Requires a fresh confirmation |
 | `POST stacks/<id>/follow` | owner | no | Let new commits of the app go live by themselves, or not. Whoever may push to the branch decides what runs from then on. Requires a fresh confirmation |
+| `GET stacks/<id>/webhook` | owner | no | Where the Git server of the app says that there is a new commit, and what is missing for that. Never the secret |
+| `POST stacks/<id>/webhook` | owner | no | Make that address and its secret, give it another secret, or take it away. A new secret is in this answer only. Requires a fresh confirmation |
 | `GET stacks/<id>/variables` | owner | no | List variable names and whether each is secret |
 | `POST stacks/<id>/variables`, `DELETE stacks/<id>/variables` | owner | no | Set or remove a variable. Requires a fresh confirmation |
 | `GET stacks/<id>/backups` | viewer | yes | How many backup archives a catalogue app keeps, their size, and how many were chosen to stay |

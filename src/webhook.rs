@@ -149,6 +149,28 @@ fn random<const LENGTH: usize>() -> Result<String, WebhookError> {
     Ok(data_encoding::HEXLOWER.encode(&bytes))
 }
 
+/// Whether messages can be signed with this.
+///
+/// # Errors
+/// When it is a token that no Git server gives.
+pub fn check(sign: &Sign) -> Result<(), WebhookError> {
+    match sign {
+        Sign::New => Ok(()),
+        Sign::Token(token) => token_of(token).map(drop),
+    }
+}
+
+fn token_of(token: &Secret) -> Result<&str, WebhookError> {
+    std::str::from_utf8(token.expose())
+        .ok()
+        .filter(|token| {
+            TOKEN.contains(&token.len())
+                && token.bytes().all(|byte| byte.is_ascii_graphic())
+                && signature::is_token(token)
+        })
+        .ok_or(WebhookError::Token)
+}
+
 /// Gives the app a webhook, or its webhook another secret. The address stays the same from the first time on, until
 /// the webhook is taken away.
 ///
@@ -167,15 +189,7 @@ pub fn set(stack: &Stack, machine: &dyn Machine, sign: &Sign) -> Result<Webhook,
     };
     let secret = match sign {
         Sign::New => random::<32>()?,
-        Sign::Token(token) => std::str::from_utf8(token.expose())
-            .ok()
-            .filter(|token| {
-                TOKEN.contains(&token.len())
-                    && token.bytes().all(|byte| byte.is_ascii_graphic())
-                    && signature::is_token(token)
-            })
-            .ok_or(WebhookError::Token)?
-            .to_owned(),
+        Sign::Token(token) => token_of(token)?.to_owned(),
     };
     let written = Written { id, secret };
     write(stack, machine, Some(&written))?;

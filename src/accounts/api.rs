@@ -26,7 +26,7 @@ use crate::people::{
 use crate::retention;
 use crate::schedule::{self, Times};
 use crate::store::{
-    AccessError, Change, Confirmed, KeyInfo, LinkLook, PasswordChange, Person, SessionInfo,
+    AccessError, Change, Confirmed, KeyInfo, LinkLook, Number, PasswordChange, Person, SessionInfo,
     SessionStart, SignIn, SignedIn, Stopped,
 };
 use crate::variables;
@@ -280,6 +280,20 @@ pub(super) fn vouches(accounts: &Accounts, asked: ForNobody, body: &str) -> Opti
     }
 }
 
+/// Takes a stack off the list. Nothing of the stack itself changes.
+fn take_off<M: Machine + Sync>(
+    accounts: &Accounts,
+    panel: &Panel<M>,
+    request: &Request<'_>,
+    number: Number,
+) -> Answer {
+    nothing(request.body)?;
+    let by = session(request.caller)?;
+    accounts.change(|change, now| change.take_off(by, number, now))?;
+    panel.forget(number);
+    text(&Done {})
+}
+
 /// Answers an address that is not about one stack. Without accounts, this is `orcargo web`, which
 /// says hello and shows what happened to its stacks. Blocks the thread.
 pub(crate) fn answer<M: Machine + Sync>(
@@ -299,13 +313,7 @@ pub(crate) fn answer<M: Machine + Sync>(
                 .map_err(|error| refusal(&error))?;
             text(&activity::page(own, panel, before))
         }
-        (Some(accounts), Endpoint::TakeOff(number)) => {
-            nothing(request.body)?;
-            let by = session(request.caller)?;
-            accounts.change(|change, now| change.take_off(by, number, now))?;
-            panel.forget(number);
-            text(&Done {})
-        }
+        (Some(accounts), Endpoint::TakeOff(number)) => take_off(accounts, panel, request, number),
         (Some(accounts), Endpoint::ImageApp | Endpoint::CatalogueApp) => {
             create_app(accounts, request)
         }
@@ -315,7 +323,9 @@ pub(crate) fn answer<M: Machine + Sync>(
             | Endpoint::GitApp
             | Endpoint::GitOf(_)
             | Endpoint::SetGit(_)
-            | Endpoint::FollowGit(_),
+            | Endpoint::FollowGit(_)
+            | Endpoint::WebhookOf(_)
+            | Endpoint::SetWebhook(_),
         ) => accounts.git(request),
         (Some(accounts), Endpoint::CodeApp) => accounts.app_from_code(panel, request),
         (Some(accounts), Endpoint::BuildApp(number)) => {

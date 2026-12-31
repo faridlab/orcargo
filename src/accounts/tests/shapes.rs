@@ -236,6 +236,10 @@ impl Page {
             ann,
             &json!({ "on": true }),
         );
+        let path = format!("stacks/{}/webhook", made["number"]);
+        let on = json!({ "on": true, "token": null });
+        self.of("POST stacks/<id>/webhook", &path, ann, &on);
+        self.of("GET stacks/<id>/webhook", &path, ann, &Value::Null);
     }
 
     /// The storage for the copies: set, read, sent to and removed.
@@ -346,6 +350,7 @@ fn the_page_of_the_api_shows_what_is_taken_and_answered() {
                 || pattern.ends_with("/variables")
                 || pattern.ends_with("/git")
                 || pattern.ends_with("/follow")
+                || pattern.ends_with("/webhook")
                 || pattern.ends_with("/entries")
                 || pattern.ends_with("/backups")
                 || pattern.ends_with("/backup-times")

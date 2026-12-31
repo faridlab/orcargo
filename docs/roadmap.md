@@ -256,7 +256,7 @@ What makes a build easier to begin moved to 0.19.0, so that this could be used f
 
 ## 0.19.0: easier to begin with your code
 
-- [ ] **6.7** A webhook that only says "look now". It is signed, and Orcargo then asks the Git server itself. `server`
+- [x] **6.7** A webhook that only says "look now". It is signed, and Orcargo then asks the Git server itself. `server`
   *Proof:* a request with a wrong signature, an old one sent again, and a very large one change nothing.
 - [ ] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
   command. Secrets, limits and addresses are never read from it. `build`

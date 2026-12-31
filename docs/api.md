@@ -596,6 +596,30 @@ has it as `follow`.
 {}
 ```
 
+### `GET stacks/<id>/webhook`
+
+Where the Git server of an app says that there is a new commit, for an owner. `webhook` is `null` when there is none. `addresses` has one for each
+public name of the app, and `missing` says in words what has to be there before a message gets through. The secret is in no answer but the one that
+made it.
+
+```json answer
+{"webhook":{"addresses":[],"missing":["a public gateway: `orcargo gateway install --public`"]}}
+```
+
+### `POST stacks/<id>/webhook`
+
+A confirmed owner makes a webhook, or gives the one that is there another secret; the address stays. `token` is the signing token that GitLab made; without
+it `secret` is a new one, in this answer only. `"on": false` takes the webhook away. `409` for an app without a Git server. The activity has it as
+`webhook`.
+
+```json request
+{"on":true,"token":null}
+```
+
+```json answer
+{"secret":"invented"}
+```
+
 ### `POST apps/catalogue`
 
 A confirmed owner makes a stack using `postgresql`, `mariadb`, `valkey`, `uptime_kuma`, or `gitea`.
