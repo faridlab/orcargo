@@ -16,6 +16,7 @@ import { buildFromGit, Code, listed, useZip, ZipField } from "./Code";
 import { CopyCommand, shellArgument } from "./Commands";
 import { EntryFields, useEntries } from "./Entries";
 import type { Observations } from "./environment/observations";
+import { FollowBox } from "./Follow";
 import { Field, Problem, useSending } from "./fields";
 import { GitFields, gitButton, useGit } from "./Git";
 import { go, type Route } from "./route";
@@ -309,6 +310,7 @@ function NewAppFromCode({
   const [from, setFrom] = useState<"zip" | "git">("zip");
   const zip = useZip();
   const git = useGit();
+  const [follow, setFollow] = useState(true);
   const entries = useEntries();
   const fromZip = async () => {
     const app = await zip.use((upload) =>
@@ -326,6 +328,7 @@ function NewAppFromCode({
       name,
       git: place,
       entries: entries.said,
+      follow,
     });
     await listed(number);
     // The app is there. When its build does not begin, trying again here would make a second one.
@@ -374,7 +377,14 @@ function NewAppFromCode({
           </label>
         ))}
       </fieldset>
-      {from === "zip" ? <ZipField zip={zip} /> : <GitFields git={git} />}
+      {from === "zip" ? (
+        <ZipField zip={zip} />
+      ) : (
+        <>
+          <GitFields git={git} />
+          <FollowBox checked={follow} onChange={setFollow} />
+        </>
+      )}
       <EntryFields entries={entries} />
       <p className={s.quiet}>
         Orcargo builds the code on this machine and starts the app. When it needs settings, add them

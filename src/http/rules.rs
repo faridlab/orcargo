@@ -112,6 +112,8 @@ pub(crate) enum Endpoint {
     GitApp,
     GitOf(Number),
     SetGit(Number),
+    /// Whether new commits go live by themselves.
+    FollowGit(Number),
     AppVariables(Number),
     SetAppVariable(Number),
     RemoveAppVariable(Number),
@@ -289,6 +291,9 @@ pub(crate) const ADDRESSES: &[Address] = &[
     }),
     (Method::POST, "stacks/*/git", person(Role::Owner), |id| {
         Endpoint::SetGit(Number(id))
+    }),
+    (Method::POST, "stacks/*/follow", person(Role::Owner), |id| {
+        Endpoint::FollowGit(Number(id))
     }),
     (
         Method::GET,

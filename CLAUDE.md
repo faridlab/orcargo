@@ -77,7 +77,7 @@ For people: `README.md` (short) and `docs/guide/`. A new setting goes into the t
 | `src/backup.rs`, `src/retention.rs` | A backup on demand; how many archives a catalogue app keeps, and which older ones go |
 | `src/source.rs` | What of a folder goes into a build: never what `.gitignore` names, `.git` or an env file |
 | `src/git.rs` | Code from a Git server: which addresses are allowed, the key of an app or its token, the container that fetches. A secret goes only into its input |
-| `src/follow.rs` | `follow`: new commits of a Git server go live by themselves. It decides from the choice and the history; `serve` asks at the end of each look, and `job::build_of_commit` starts the build |
+| `src/follow.rs` | `follow`: new commits of a Git server go live by themselves. It decides from the choice and the history; `serve` asks at the end of each look, and `job::build_of_commit` starts the build. From the page: `src/accounts/git.rs` and `webapp/src/orcargo/panel/Follow.tsx` |
 | `src/uploads.rs`, `src/unzip.rs`, `src/http/upload.rs` | A zip file with code from the browser: where it waits and whose it is, unpacking it as if a stranger made it, and the only address that takes a large body |
 | `src/accounts/git.rs`, `webapp/src/orcargo/panel/Git.tsx` | The same from the page: the addresses, and the fields of a Git server. No answer holds a token or a private key |
 | `src/accounts/code.rs`, `webapp/src/orcargo/panel/Code.tsx` | An app or a new version from that file: the addresses and the windows |

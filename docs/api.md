@@ -544,13 +544,13 @@ A confirmed owner makes an app whose code is on a Git server. Nothing is built y
 `branch` is left out for the main one, and `token` for a public repository. An address with SSH takes no token and needs the
 `fingerprint` that the person agreed to; when the server shows another key by now, the answer is `409` and there is no app.
 
-`entries` can be there as in `POST apps/code`.
+`entries` can be there as in `POST apps/code`. With `"follow": true`, new commits go live by themselves after the first version; without it they do not.
 
 `key` is the public half of the new key of this app. It has to be added to the repository, as a deploy key that may only read, before the
 first build. It is `null` when there is none to add. No address ever answers with a token or the private half.
 
 ```json request
-{"name":"notes","git":{"address":"git@git.example.com:team/blog.git","branch":"main","token":null,"fingerprint":"SHA256:invented"}}
+{"name":"notes","git":{"address":"git@git.example.com:team/blog.git","branch":"main","token":null,"fingerprint":"SHA256:invented"},"follow":true}
 ```
 
 ```json answer
@@ -562,8 +562,12 @@ first build. It is `null` when there is none to add. No address ever answers wit
 Where an app takes its code from, for an owner. `git` is `null` for an app from a zip file or a folder. `token` says whether the app has
 one. `409` for an app that was not made from code.
 
+`follow` says whether new commits go live by themselves. It is `null` when that cannot be read; none does then. `state` is `off`, `on`, `not_yet` (a
+person starts the first version), `paused` (somebody went back to `version`, at `since`) or `waits` (`why` says what has to end first).
+
 ```json answer
-{"git":{"address":"git@git.example.com:team/blog.git","branch":"main","key":"ssh-ed25519 AAAA… orcargo","token":false}}
+{"git":{"address":"git@git.example.com:team/blog.git","branch":"main","key":"ssh-ed25519 AAAA… orcargo","token":false,
+  "follow":{"state":"not_yet","version":null,"since":null,"why":null}}}
 ```
 
 ### `POST stacks/<id>/git`
@@ -577,6 +581,19 @@ A confirmed owner sets another address or branch, or gives a new token, also for
 
 ```json answer
 {"key":null}
+```
+
+### `POST stacks/<id>/follow`
+
+A confirmed owner lets new commits go live by themselves, or not any more. `on` also ends a pause. `409` for an app without a Git server. The activity
+has it as `follow`.
+
+```json request
+{"on":true}
+```
+
+```json answer
+{}
 ```
 
 ### `POST apps/catalogue`

@@ -87,6 +87,7 @@ const TABLE: &[Line] = &[
     line("POST", "apps/git", From(Owner, false)),
     line("GET", "stacks/*/git", From(Owner, false)),
     line("POST", "stacks/*/git", From(Owner, false)),
+    line("POST", "stacks/*/follow", From(Owner, false)),
     line("GET", "stacks/*/variables", From(Owner, false)),
     line("POST", "stacks/*/variables", From(Owner, false)),
     line("DELETE", "stacks/*/variables", From(Owner, false)),
@@ -562,13 +563,18 @@ fn a_key_is_seen_and_ended_by_its_person_and_by_who_manages_them() {
 }
 
 /// The important acts about Git servers.
-fn acts_with_git(stack: &Value) -> [(&'static str, String, Value); 3] {
+fn acts_with_git(stack: &Value) -> [(&'static str, String, Value); 4] {
     let place = json!({ "address": super::git::OPEN });
     let app = json!({ "name": "blog", "git": place });
     [
         ("POST", "git/look".to_owned(), place.clone()),
         ("POST", "apps/git".to_owned(), app),
         ("POST", format!("stacks/{stack}/git"), place),
+        (
+            "POST",
+            format!("stacks/{stack}/follow"),
+            json!({ "on": true }),
+        ),
     ]
 }
 

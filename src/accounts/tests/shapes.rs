@@ -224,11 +224,18 @@ impl Page {
         let place = json!({
             "address": super::git::CLOSED, "branch": "main", "token": null, "fingerprint": super::git::FINGERPRINT
         });
-        let app = json!({ "name": "notes", "git": place });
+        let app = json!({ "name": "notes", "git": place, "follow": true });
         let made = self.of("POST apps/git", "apps/git", ann, &app);
         let path = format!("stacks/{}/git", made["number"]);
         self.of("GET stacks/<id>/git", &path, ann, &Value::Null);
         self.of("POST stacks/<id>/git", &path, ann, &place);
+        let path = format!("stacks/{}/follow", made["number"]);
+        self.of(
+            "POST stacks/<id>/follow",
+            &path,
+            ann,
+            &json!({ "on": true }),
+        );
     }
 
     /// The storage for the copies: set, read, sent to and removed.
@@ -338,6 +345,7 @@ fn the_page_of_the_api_shows_what_is_taken_and_answered() {
             method == axum::http::Method::DELETE
                 || pattern.ends_with("/variables")
                 || pattern.ends_with("/git")
+                || pattern.ends_with("/follow")
                 || pattern.ends_with("/entries")
                 || pattern.ends_with("/backups")
                 || pattern.ends_with("/backup-times")

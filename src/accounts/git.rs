@@ -11,14 +11,17 @@ use crate::act;
 use crate::apps;
 use crate::build;
 use crate::config::Stack;
+use crate::follow::{self, FollowError, Following};
 use crate::git::{self, Access, Address, Branch, GitError, Source};
 use crate::http::Endpoint;
 use crate::lock::LockError;
 use crate::machine::Local;
 use crate::panel::{refuse, unknown, Refusal};
+use crate::people::SessionId;
 use crate::secret::Secret;
 use crate::stacks::{self, Which};
 use crate::store::{AccessError, Number, What};
+use crate::version::Version;
 
 type Answer = Result<String, Refusal>;
 
@@ -57,7 +60,54 @@ struct NewApp {
     name: String,
     git: Place,
     entries: Option<Answers>,
+    /// New commits go live by themselves after the first version. Only when the request says so.
+    #[serde(default)]
+    follow: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Follow {
+    on: bool,
+}
+
+/// Whether new commits go live by themselves.
+#[derive(Default, Serialize)]
+struct Follows {
+    state: &'static str,
+    /// The version that somebody went back to, while that pauses it.
+    version: Option<Version>,
+    /// When they did.
+    since: Option<u64>,
+    /// What has to end first.
+    why: Option<String>,
+}
+
+impl From<Following> for Follows {
+    fn from(following: Following) -> Self {
+        let state = |state| Self {
+            state,
+            ..Self::default()
+        };
+        match following {
+            Following::Off => state("off"),
+            Following::On => state("on"),
+            Following::NotYet => state("not_yet"),
+            Following::Paused(version, since) => Self {
+                version: Some(version),
+                since: Some(since),
+                ..state("paused")
+            },
+            Following::Waits(why) => Self {
+                why: Some(why),
+                ..state("waits")
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Done {}
 
 #[derive(Serialize)]
 struct Made {
@@ -85,6 +135,8 @@ struct Taken {
     key: Option<String>,
     /// Whether it has a token.
     token: bool,
+    /// Nothing when that cannot be read. No commit goes live by itself then.
+    follow: Option<Follows>,
 }
 
 pub(super) fn git_refusal(error: &GitError) -> Refusal {
@@ -106,6 +158,24 @@ pub(super) fn git_refusal(error: &GitError) -> Refusal {
         }
     };
     refuse(status, error.to_string())
+}
+
+fn follow_refusal(error: &FollowError) -> Refusal {
+    match error {
+        FollowError::Git(error) => git_refusal(error),
+        FollowError::NoServer => refuse(
+            StatusCode::CONFLICT,
+            "this app has no Git server; give the address of its code first",
+        ),
+        // Names files of this machine.
+        _ => {
+            eprintln!("orcargo: {error}");
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "something is wrong on this machine; the log of the panel says what",
+            )
+        }
+    }
 }
 
 /// An address and a branch that can be used, and what lets the app read there.
@@ -144,7 +214,12 @@ impl Accounts {
             }
             Endpoint::GitApp => {
                 self.change(|change, now| change.may_create_app(by, now))?;
-                let NewApp { name, git, entries } = read(request.body)?;
+                let NewApp {
+                    name,
+                    git,
+                    entries,
+                    follow,
+                } = read(request.body)?;
                 let name = apps::Name::parse(name).map_err(|error| bad(&error))?;
                 let entries = given(entries)?;
                 let actor = &request.caller.ok_or_else(unknown)?.asker;
@@ -178,28 +253,15 @@ impl Accounts {
                     ),
                     ..why
                 })?;
+                if follow {
+                    self.follow_new(app.stack.as_ref().ok_or_else(unknown)?)?;
+                }
                 text(&Made {
                     number: app.number,
                     key: ready.key_to_add(&source),
                 })
             }
-            Endpoint::GitOf(number) => {
-                let stack = self.app_of_code(number)?;
-                let machine = self.messenger.as_ref();
-                let git = match Source::of(&stack, machine) {
-                    Ok(None) => None,
-                    Ok(Some(source)) => Some(Taken {
-                        token: source
-                            .has_token(&stack, machine)
-                            .map_err(|error| git_refusal(&error))?,
-                        address: source.address,
-                        branch: source.branch,
-                        key: source.public_key,
-                    }),
-                    Err(error) => return Err(git_refusal(&error)),
-                };
-                text(&Shown { git })
-            }
+            Endpoint::GitOf(number) => self.source_of(number),
             Endpoint::SetGit(number) => {
                 self.change(|change, now| {
                     change.may_edit_app(by, now)?;
@@ -224,8 +286,77 @@ impl Accounts {
                     key: ready.key_to_add(&source),
                 })
             }
+            Endpoint::FollowGit(number) => self.follow(by, number, request.body),
             _ => Err(unknown()),
         }
+    }
+
+    /// Where an app takes its code from, and whether its new commits go live by themselves.
+    fn source_of(&self, number: Number) -> Answer {
+        let stack = self.app_of_code(number)?;
+        let machine = self.messenger.as_ref();
+        let git = match Source::of(&stack, machine) {
+            Ok(None) => None,
+            Ok(Some(source)) => Some(Taken {
+                token: source
+                    .has_token(&stack, machine)
+                    .map_err(|error| git_refusal(&error))?,
+                address: source.address,
+                branch: source.branch,
+                key: source.public_key,
+                follow: follow::state(&stack, machine)
+                    .inspect_err(|error| eprintln!("orcargo: {error}"))
+                    .ok()
+                    .map(Follows::from),
+            }),
+            Err(error) => return Err(git_refusal(&error)),
+        };
+        text(&Shown { git })
+    }
+
+    /// Lets the commits of an app that was just made go live by themselves.
+    fn follow_new(&self, stack: &Stack) -> Result<(), Refusal> {
+        follow::set(stack, self.messenger.as_ref(), true).map_err(|error| {
+            let why = follow_refusal(&error);
+            Refusal {
+                message: format!(
+                    "the app is on the list, but its new commits do not go live by themselves: {}. Open it and switch that on there",
+                    why.message
+                ),
+                ..why
+            }
+        })
+    }
+
+    /// Lets new commits of an app go live by themselves, or not any more.
+    fn follow(&self, by: SessionId, number: Number, body: &str) -> Answer {
+        self.change(|change, now| {
+            change.may_edit_app(by, now)?;
+            if change.managed_app(number)? {
+                Ok(())
+            } else {
+                Err(AccessError::NotFound)
+            }
+        })?;
+        let Follow { on } = read(body)?;
+        let stack = self.app_of_code(number)?;
+        let machine = self.messenger.as_ref();
+        if on
+            && Source::of(&stack, machine)
+                .map_err(|error| git_refusal(&error))?
+                .is_none()
+        {
+            return Err(follow_refusal(&FollowError::NoServer));
+        }
+        let word = if on { "on" } else { "off" };
+        let about = format!("{number}: {} {}, {word}", stack.name, stack.environment);
+        // As for the address: asked again, and written down before it counts.
+        self.change(|change, now| {
+            let asker = change.may_edit_app(by, now)?;
+            Ok(change.record(now, Some(&asker), What::Follow, &about)?)
+        })?;
+        follow::set(&stack, machine, on).map_err(|error| follow_refusal(&error))?;
+        text(&Done {})
     }
 
     /// An app of the panel that Orcargo builds, and that is still there.

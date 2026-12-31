@@ -91,6 +91,8 @@ what! {
     AppVariable = "app_variable",
     /// Where an app takes its code from was set.
     GitSet = "git_set",
+    /// Whether new commits of an app go live by themselves was chosen.
+    Follow = "follow",
     /// How many backup archives an app keeps was chosen.
     BackupsKept = "backups_kept",
     /// When backups of an app are made by themselves was chosen.

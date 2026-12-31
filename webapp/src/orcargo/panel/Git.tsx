@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Callout } from "@/components/page/Callout";
 import { Refused, send } from "../api";
 import s from "../page.module.css";
+import type { Following } from "./Follow";
 import { Field, SecretField } from "./fields";
 
 /** Where an app takes its code from. Never a token or the private half of its key. */
@@ -12,6 +13,8 @@ export interface GitNow {
   /** The public half of the key of the app, for an address with SSH. */
   key: string | null;
   token: boolean;
+  /** Whether new commits go live by themselves; null when that cannot be read. */
+  follow: Following | null;
 }
 
 interface ServerKey {

@@ -247,6 +247,13 @@ export function deed(what: string, about: string, person: string): string {
     }
     case "git_set":
       return `set the Git server of ${about.replace(/^\d+: /, "")}`;
+    case "follow": {
+      // "3: blog default, on"
+      const [, app = about, word = ""] = /^\d+: (.*), (on|off)$/.exec(about) ?? [];
+      return word === "off"
+        ? `chose that only a person starts new versions of ${app}`
+        : `chose that new commits of ${app} go live by themselves`;
+    }
     case "app_variable":
       return `changed the app variable ${about}`;
     default:

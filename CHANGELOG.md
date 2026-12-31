@@ -16,8 +16,8 @@ break something, and says so here.
   data as it is, the version that ran before starts again by itself. The page of the app has it too, in the card **Earlier versions**.
   See [back to an earlier version](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#back-to-an-earlier-version).
 - New commits go live by themselves: `orcargo serve` asks the Git server of an app once a minute, builds a new commit and updates to it. It is on for
-  an app that you make with `orcargo create --git`, unless you add `--no-follow`. For any other app with a Git server `orcargo follow <app> on` switches it
-  on. Going back to an earlier version pauses it.
+  a new app from a Git server, unless you add `--no-follow` or take the tick away. For an app from before, `orcargo follow <app> on` or the card **Code**
+  switches it on. Going back to an earlier version pauses it.
   See [start from code in a folder](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#start-from-code-in-a-folder).
 
 **Better:**

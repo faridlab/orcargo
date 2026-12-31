@@ -63,7 +63,9 @@ fn an_app_gets_a_key_of_its_own_and_only_the_public_half_is_told() {
     assert_eq!(made["key"], PUBLIC);
     let path = format!("stacks/{}/git", made["number"]);
     let shown = world.ok("GET", &path, &ann, &Value::Null);
-    let git = json!({ "address": CLOSED, "branch": null, "key": PUBLIC, "token": false });
+    let off = json!({ "state": "off", "version": null, "since": null, "why": null });
+    let git =
+        json!({ "address": CLOSED, "branch": null, "key": PUBLIC, "token": false, "follow": off });
     assert_eq!(shown, json!({ "git": git }));
     assert!(kept(&world, &made["number"], "git.secret").contains("hidden"));
 
@@ -119,6 +121,58 @@ fn a_token_goes_in_and_never_comes_out() {
 }
 
 #[test]
+fn an_owner_says_whether_new_commits_go_live_by_themselves() {
+    let world = World::empty();
+    let ann = world.owner("ann");
+    let git = json!({ "address": OPEN });
+    let app = json!({ "name": "blog", "git": git, "follow": true });
+    let made = world.ok("POST", "apps/git", &ann, &app);
+    let number = &made["number"];
+    let state = || {
+        let shown = world.ok("GET", &format!("stacks/{number}/git"), &ann, &Value::Null);
+        shown["git"]["follow"].clone()
+    };
+    assert_eq!(state()["state"], "not_yet");
+    let path = format!("stacks/{number}/follow");
+    assert_eq!(refused(&world, &path, &ann, &json!({})).0, 400);
+    world.ok("POST", &path, &ann, &json!({ "on": false }));
+    assert_eq!(state()["state"], "off");
+    world.ok("POST", &path, &ann, &json!({ "on": true }));
+
+    let apps = world.accounts.with(|store| stacks::listed(store)).unwrap();
+    let app = apps.iter().find(|app| json!(app.number) == *number);
+    let own = app.unwrap().folder.join(".orcargo/default");
+    // After the choice.
+    let now = 4_000_000_000_u64;
+    let change = |kind: &str, from: &str, to: &str| {
+        let begun = json!({
+            "event": "started", "time": now, "kind": kind, "from": from, "to": to, "first": now, "before": null
+        });
+        let ended =
+            json!({ "event": "finished", "time": now, "ending": "succeeded", "message": "" });
+        format!("{begun}\n{ended}\n")
+    };
+    let history = change("update", "20270115-080000", "20270116-080000")
+        + &change("rollback", "20270116-080000", "20270115-080000");
+    std::fs::write(own.join("history.jsonl"), history).unwrap();
+    let paused =
+        json!({ "state": "paused", "version": "20270115-080000", "since": now, "why": null });
+    assert_eq!(state(), paused);
+    // A choice that cannot be read is not the same as none.
+    std::fs::write(own.join("follow.json"), "{").unwrap();
+    assert_eq!(state(), Value::Null);
+
+    // Without a server there is nothing to follow.
+    std::fs::remove_file(own.join("git.json")).unwrap();
+    assert_eq!(refused(&world, &path, &ann, &json!({ "on": true })).0, 409);
+    let activity = world.ok("GET", "activity", &ann, &Value::Null).to_string();
+    for word in ["on", "off"] {
+        let entry = format!(r#""{number}: blog default, {word}""#);
+        assert!(activity.contains(&entry), "{entry}: {activity}");
+    }
+}
+
+#[test]
 fn only_an_app_from_code_takes_an_address_and_a_build_needs_one() {
     let world = World::empty();
     let ann = world.owner("ann");
@@ -129,6 +183,10 @@ fn only_an_app_from_code_takes_an_address_and_a_build_needs_one() {
     let path = format!("stacks/{}/git", site["number"]);
     assert_eq!(refused(&world, &path, &ann, &git).0, 409);
     assert_eq!(refused(&world, "stacks/99/git", &ann, &git).0, 404);
+    let on = json!({ "on": true });
+    assert_eq!(refused(&world, "stacks/99/follow", &ann, &on).0, 404);
+    let follow = format!("stacks/{}/follow", site["number"]);
+    assert_eq!(refused(&world, &follow, &ann, &on).0, 409);
     let app = json!({ "name": "blog", "git": git });
     let made = world.ok("POST", "apps/git", &ann, &app);
     let path = format!("stacks/{}/git", made["number"]);
