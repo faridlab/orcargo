@@ -32,6 +32,11 @@ const IMAGE_LABEL: &str = "io.github.faridlab.orcargo.image";
 const ADDRESS_LABEL: &str = "io.github.faridlab.orcargo.address";
 /// The https port of a public gateway; a local one does not have the label.
 const HTTPS_LABEL: &str = "io.github.faridlab.orcargo.https";
+/// Whether the folder with the socket for webhooks was given to a gateway, `yes` or `no`; one that was made before there
+/// were webhooks does not have the label.
+const DOOR_LABEL: &str = "io.github.faridlab.orcargo.door";
+/// Where that folder is in the container.
+pub(super) const DOOR: &str = "/orcargo-door";
 /// The last configuration that Caddy accepted, in the volume.
 const CONFIG: &str = "/data/orcargo/caddy.json";
 /// Small networks in a little-used private range, tried in this order for the gateway's own.
@@ -72,6 +77,9 @@ pub struct Row {
     pub ports: String,
     /// The https port a public gateway of ours was made for; nothing for a local one.
     pub https: Option<NonZeroU16>,
+    /// Whether a gateway of ours has the folder with the socket for webhooks; nothing when it was made before there
+    /// were any.
+    pub door: Option<bool>,
 }
 
 impl Row {
@@ -177,6 +185,7 @@ pub fn containers(machine: &dyn Machine) -> Result<(Vec<Row>, usize), String> {
         label(ADDRESS_LABEL),
         "{{json .Ports}}".to_owned(),
         label(HTTPS_LABEL),
+        label(DOOR_LABEL),
     ]
     .join("\t");
     let args = ["ps", "-a", "--no-trunc", "--format", &format];
@@ -209,6 +218,11 @@ fn row(line: &str) -> Option<Row> {
         address: next()?.parse().ok(),
         ports: next()?,
         https: next()?.parse().ok(),
+        door: match next()?.as_str() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        },
     })
 }
 
@@ -536,6 +550,13 @@ pub struct Made<'a> {
     pub https: Option<NonZeroU16>,
     /// Its address in its own network.
     pub address: Ipv4Addr,
+    /// The folder with the socket for webhooks, which a public gateway can get to see.
+    pub door: Option<&'a str>,
+}
+
+/// One field of what `--mount` takes, which is a line of CSV.
+fn field(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 /// Makes the container and gives its full number; [`start`] starts it. A name that is taken is an
@@ -551,6 +572,7 @@ pub fn create(machine: &dyn Machine, made: &Made<'_>, ipv6: bool) -> Result<Stri
         port,
         https,
         address,
+        door,
     } = made;
     let mark = format!("{MARK}={data}");
     let port_label = format!("{PORT_LABEL}={port}");
@@ -618,6 +640,20 @@ pub fn create(machine: &dyn Machine, made: &Made<'_>, ipv6: bool) -> Result<Stri
     }
     if let Some(label) = &https_label {
         args.extend(["--label", label.as_str()]);
+    }
+    let door_label = format!("{DOOR_LABEL}={}", if door.is_some() { "yes" } else { "no" });
+    // Not `--volume`, which would make a folder that is not there, for root.
+    let mount = door.map(|folder| {
+        format!(
+            "type=bind,{},target={DOOR},readonly",
+            field(&format!("source={folder}"))
+        )
+    });
+    if https.is_some() {
+        args.extend(["--label", door_label.as_str()]);
+    }
+    if let Some(mount) = &mount {
+        args.extend(["--mount", mount.as_str()]);
     }
     args.extend([IMAGE, "caddy", "run", "--config", CONFIG]);
     let answer = output(machine, &args, CHANGE)?;

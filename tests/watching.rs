@@ -116,6 +116,7 @@ impl Machine for Server {
                 "10.213.217.2",
                 "",
                 "443",
+                "yes",
             ];
             let row: Vec<String> = fields.iter().map(|one| format!("\"{one}\"")).collect();
             good(if state.is_empty() {

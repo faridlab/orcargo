@@ -376,7 +376,7 @@ mod tests {
             }
             if line.contains("{{json .Names}}") {
                 let row = self.gateway.map(|mark| {
-                    let mut fields = [""; 14];
+                    let mut fields = [""; 15];
                     let id = gateway_id();
                     fields[..3].copy_from_slice(&[gateway::NAME, &id, "running"]);
                     fields[8] = mark;

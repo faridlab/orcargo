@@ -115,7 +115,7 @@ impl Follow {
 }
 
 /// The settings of an app that can be read.
-fn usable(app: &Listed) -> anyhow::Result<&Stack> {
+pub(crate) fn usable(app: &Listed) -> anyhow::Result<&Stack> {
     app.stack.as_ref().with_context(|| {
         let why = app.state.sentence().unwrap_or("it cannot be read");
         format!("cannot use {}: {why}", app.name)

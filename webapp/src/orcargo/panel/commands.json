@@ -552,6 +552,48 @@
     "changes": true,
     "examples": [
       {
+        "about": "Its address, and what is missing",
+        "run": "webhook <app>"
+      },
+      {
+        "about": "Make an address and a secret for the Git server",
+        "run": "webhook <app> on"
+      },
+      {
+        "about": "Take the signing token that GitLab made",
+        "run": "webhook <app> on --token"
+      },
+      {
+        "about": "Take the address and the secret away",
+        "run": "webhook <app> off"
+      }
+    ],
+    "group": "release",
+    "name": "webhook",
+    "options": [
+      {
+        "about": "The app, by its name or its number in `orcargo stacks`",
+        "name": "<app>"
+      },
+      {
+        "about": "Switch it on or off. Without this it only says how it is",
+        "name": "<switch>"
+      },
+      {
+        "about": "Make another secret and show it. The one before does not count any more",
+        "name": "--new-secret"
+      },
+      {
+        "about": "Ask for the signing token that the Git server made, as GitLab does, instead of making a secret",
+        "name": "--token"
+      }
+    ],
+    "place": "panel"
+  },
+  {
+    "changes": true,
+    "examples": [
+      {
         "about": "The first start on a new server: check, run the first steps, wait until healthy",
         "run": "install <version> -e <environment>"
       }

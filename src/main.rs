@@ -54,6 +54,7 @@ mod preview_command;
 mod restore_command;
 mod service_command;
 mod tunnel_command;
+mod webhook_command;
 mod workspace_command;
 
 /// Checks, shows and updates Docker Compose stacks.
@@ -171,6 +172,8 @@ enum Command {
     Build(build_command::Build),
     /// Whether new commits of an app from a Git server go live by themselves, and switching that on or off
     Follow(build_command::Follow),
+    /// The address where a Git server says that an app has new commits, so that they go live sooner
+    Webhook(webhook_command::Options),
     /// The first start on a new server: check, run the first steps, wait until healthy
     Install {
         /// The version, as in the tag of the image
@@ -1691,6 +1694,7 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
         Command::Create(options) => options.run(),
         Command::Build(options) => options.run(),
         Command::Follow(options) => options.run(),
+        Command::Webhook(options) => options.run(),
         Command::Tunnel(options) => options.run(),
         Command::TunnelEndpoint(options) => options.run(),
         Command::Deploy(options) => options.run(),
