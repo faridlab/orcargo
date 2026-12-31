@@ -37,9 +37,10 @@ use crate::people::Moment;
 use crate::report::Outcome;
 use crate::stacks::{self, ListError, Listed};
 use crate::store::{AccessError, Added, Certificate, Change, Number, Store, StoreError, What};
+use crate::webhook::{self, door};
 pub use commands::{
     add, authorities, certificates, findings, forget_added, give, install, keep_added, keep_given,
-    leave_stack, remove, remove_address, running, Install, New, Still,
+    leave_stack, remove, remove_address, running, webhook_ways, Install, New, Still, Ways,
 };
 pub(crate) use commands::{of_names, CERTIFICATES, RUNNING};
 pub use follow::follow;
@@ -195,6 +196,8 @@ struct Gathered {
     released: Vec<Name>,
     /// Whether the database still has a name for such an app, which `held` leaves out.
     outdated: bool,
+    /// The apps with a name that a Git server sends messages to.
+    webhooks: Vec<(Number, webhook::Id)>,
 }
 
 impl Gathered {
@@ -206,6 +209,7 @@ impl Gathered {
             used: Vec::new(),
             released: Vec::new(),
             outdated: false,
+            webhooks: Vec::new(),
         }
     }
 
@@ -262,6 +266,8 @@ fn gather<M: Machine + Send + 'static>(
         if let Some(stack) = listed.stack.filter(|_| has_names) {
             let stack = Arc::new(stack);
             projects.look(at.number, Arc::clone(&stack));
+            let webhook = projects.webhook(&stack).map(|id| (at.number, id));
+            gathered.webhooks.extend(webhook);
             gathered.used.push((at.number, stack));
         }
         gathered.stacks.push(plan::Stack {
@@ -350,14 +356,17 @@ fn given(certificates: &BTreeMap<Name, Certificate>, name: &Name) -> bool {
         .is_some_and(|one| one.given.is_some())
 }
 
-/// The configuration that the plan asks for. `https` is the port of a public gateway.
+/// The configuration that the plan asks for, for the gateway as it was made.
 fn config(
     listen: Ipv4Addr,
     plan: &Plan,
-    https: Option<NonZeroU16>,
-    certificates: &BTreeMap<Name, Certificate>,
+    gateway: &docker::Row,
+    gathered: &Gathered,
     state: &file::State,
 ) -> Value {
+    let (https, certificates) = (gateway.https, &gathered.certificates);
+    // Without the door the app itself gets the messages, as before.
+    let open = no_door(gateway).is_none();
     let routes: Vec<caddy::Route<'_>> = plan
         .held
         .iter()
@@ -366,6 +375,11 @@ fn config(
             name: &held.name,
             upstreams: &held.upstreams,
             port: held.port,
+            webhook: gathered
+                .webhooks
+                .iter()
+                .find(|(number, _)| open && Some(*number) == held.stack)
+                .map(|(_, webhook)| webhook),
         })
         .collect();
     let public = https.map(|https| caddy::Public {
@@ -578,8 +592,8 @@ fn fingerprint<M: Machine + Send + 'static>(
         .map(|held| projects.leads(&held.name))
         .collect();
     format!(
-        "{:?}{:?}{:?}{leads:?}{state:?}",
-        gathered.stacks, gathered.held, gathered.certificates
+        "{:?}{:?}{:?}{:?}{leads:?}{state:?}",
+        gathered.stacks, gathered.held, gathered.certificates, gathered.webhooks
     )
     .hash(&mut hasher);
     hasher.finish()
@@ -673,6 +687,24 @@ fn keep(store: &mut Store, gathered: &mut Gathered, plan: &Plan) -> Result<(), S
     Ok(())
 }
 
+/// Why no message of a Git server can come in through this gateway; nothing when it can.
+fn no_door(gateway: &docker::Row) -> Option<&'static str> {
+    if gateway.https.is_none() {
+        return Some("that needs a public gateway: `orcargo gateway install --public`");
+    }
+    match gateway.door {
+        Some(true) => None,
+        Some(false) if door::REACHABLE => Some(
+            "Docker did not let the gateway see the folder with its socket. `orcargo gateway remove` and `orcargo \
+             gateway install --public` try it again",
+        ),
+        Some(false) => Some("on a Mac a container cannot reach `orcargo serve`; it needs Linux"),
+        None => Some(
+            "the gateway was made by an older Orcargo; `orcargo gateway install --public` makes it anew",
+        ),
+    }
+}
+
 /// The gateway of this data folder when it runs, or why nothing can be given to it.
 fn ours<'a>(data: &Path, rows: &'a [docker::Row]) -> Result<(&'a docker::Row, Ipv4Addr), String> {
     let gateway = rows
@@ -750,6 +782,11 @@ impl Carried<'_> {
             };
             let public = gateway.https.is_some();
             self.applied.problems = troubles(&plan, Some(public));
+            if let Some(why) = no_door(gateway).filter(|_| !self.gathered.webhooks.is_empty()) {
+                self.applied
+                    .problems
+                    .push(format!("no webhook answers: {why}"));
+            }
             self.applied.problems.extend(left_out(*unread));
             if gateway.is_cut_off() {
                 self.applied.problems.push(docker::cut_off(public));
@@ -761,13 +798,7 @@ impl Carried<'_> {
             self.applied.problems.extend(said);
             let joined = join(self.host, gateway, &plan, asked, &closed, self.applied);
             report(&joined, &closed, self.applied);
-            let wanted = config(
-                address,
-                &plan,
-                gateway.https,
-                &self.gathered.certificates,
-                self.state,
-            );
+            let wanted = config(address, &plan, gateway, self.gathered, self.state);
             if let Some(https) = gateway
                 .https
                 .filter(|_| loaded_just(self.host, self.loaded))

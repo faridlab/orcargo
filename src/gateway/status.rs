@@ -800,9 +800,9 @@ fn look<M: Machine + Send + 'static>(
         None => NonZeroU16::new(state.https_port).filter(|_| state.public),
     };
     let wanted = row
-        .and_then(|row| row.address)
+        .and_then(|row| Some((row, row.address?)))
         .filter(|_| gateway == GatewayState::Running)
-        .map(|address| config(address, &plan, https, &gathered.certificates, &state));
+        .map(|(row, address)| config(address, &plan, row, &gathered, &state));
     let applied = match wanted {
         Some(wanted) => match docker::running(host) {
             Ok(running) => Some(running == wanted),

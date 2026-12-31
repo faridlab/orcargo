@@ -23,12 +23,14 @@ use orcargo::gateway::name::Name;
 use orcargo::gateway::{
     self, file, AddressState, GatewayError, Install, New, Pace, Projects, Round, Turns,
 };
+use orcargo::git;
 use orcargo::machine::{Held, Local, Machine, Output, RunError};
 use orcargo::people::Moment;
 use orcargo::report::Outcome;
 use orcargo::stacks::{self, ListError, Which};
 use orcargo::store::{Number, Store, What};
 use orcargo::update::Person;
+use orcargo::webhook;
 
 /// What the pretend Docker holds.
 #[derive(Default)]
@@ -73,6 +75,8 @@ struct State {
     moved: Option<&'static str>,
     /// The gateway was made by an older Orcargo.
     old: bool,
+    /// What the gateway says about the folder with the socket for webhooks.
+    door: &'static str,
     /// The host name of the container of the stack.
     hostname: Option<&'static str>,
 }
@@ -200,6 +204,7 @@ impl Machine for Docker {
                     "",
                     "",
                     "",
+                    "",
                 ]);
                 if state.odd_row == OddRow::OfTheStack {
                     "what\tis this\n".clone_into(&mut rows);
@@ -225,6 +230,7 @@ impl Machine for Docker {
                         "10.213.217.2",
                         "127.0.0.1:80->80/tcp",
                         if state.public { "443" } else { "" },
+                        state.door,
                     ]);
                 }
                 if state.odd_row == OddRow::Another {
@@ -974,6 +980,65 @@ fn make_public(test: &Test, names: &[&str]) {
         ..file::State::default()
     };
     file::write(&test.docker, &test.data(), &state).unwrap();
+}
+
+/// Gives the stack a webhook, as the command does.
+fn with_webhook(test: &Test) -> webhook::Webhook {
+    let stack = loaded_stack(test);
+    let address = "https://git.example.com/shop.git".parse().unwrap();
+    git::Source::keep(
+        &stack,
+        &*test.docker.disk,
+        address,
+        None,
+        &git::Access::Open,
+    )
+    .unwrap();
+    webhook::set(&stack, &*test.docker.disk, &webhook::Sign::New).unwrap()
+}
+
+/// Whether the pretend gateway leads messages to the door.
+fn passes_messages(test: &Test) -> bool {
+    loaded(test).to_string().contains("door.sock")
+}
+
+#[test]
+fn a_public_gateway_with_the_folder_passes_messages_on_and_an_older_one_says_what_it_needs() {
+    let mut test = Test::new("webhook");
+    make_public(&test, &["shop.example.com"]);
+    let webhook = with_webhook(&test);
+    let name = Name::parse("shop.example.com").unwrap();
+    // A person says that the name leads here.
+    test.apply();
+    let mut store = Store::existing(&test.data()).unwrap().unwrap();
+    store
+        .change(|change| change.give_certificate(&name, 1_000))
+        .unwrap();
+    drop(store);
+
+    let problems = test.apply().problems.join("\n");
+    assert!(problems.contains("no webhook answers"), "{problems}");
+    assert!(problems.contains("install --public"), "{problems}");
+    assert!(!passes_messages(&test));
+    let stack = loaded_stack(&test);
+    let ways = |test: &Test| {
+        gateway::webhook_ways(&stack, &test.docker, &test.data(), &webhook.id).unwrap()
+    };
+    assert_eq!(ways(&test).missing.len(), 1);
+
+    test.set(|state| state.door = "yes");
+    let problems = test.apply().problems.join("\n");
+    assert!(!problems.contains("no webhook answers"), "{problems}");
+    assert!(passes_messages(&test));
+    assert!(loaded(&test).to_string().contains(&webhook.id.path()));
+    let ways = ways(&test);
+    let address = format!("https://shop.example.com{}", webhook.id.path());
+    assert_eq!(ways.addresses, [address]);
+    assert!(ways.missing.is_empty(), "{:?}", ways.missing);
+
+    webhook::take_away(&stack, &*test.docker.disk).unwrap();
+    test.apply();
+    assert!(!passes_messages(&test));
 }
 
 /// What the pretend Caddy was last given.

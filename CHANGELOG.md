@@ -12,6 +12,13 @@ break something, and says so here.
   `orcargo gateway install --public` for a public one. It asks first; the addresses do not answer for a few seconds, and the certificates stay.
   Until then `orcargo gateway status` and the alerts say when a gateway is cut off.
 
+**New:**
+
+- A webhook for an app from a Git server: `orcargo webhook <app> on` gives an address and a secret for GitHub, Gitea or Forgejo, and with `--token`
+  takes the signing token of GitLab. A new commit then goes live without the wait of up to a minute. The message only makes Orcargo ask the Git server;
+  the panel stays closed to the outside. It needs a public gateway on Linux, and one that is there has to be made anew once with
+  `orcargo gateway install --public`. See [start from code in a folder](docs/apps.md#start-from-code-in-a-folder).
+
 ## [0.18.0] - 2026-12-31
 
 New commits go live by themselves, and an app goes back to one of its last five versions without a build.

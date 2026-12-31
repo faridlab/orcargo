@@ -29,6 +29,8 @@ use crate::stacks::{self, Listed};
 use crate::store::{Number, Store, StoreError};
 use crate::text::ProgramText;
 use crate::watch::{self, Watcher};
+use crate::webhook;
+use crate::webhook::door::{Door, Wake as Knock};
 
 /// How often the list and its settings files are read again.
 pub const REREAD: Duration = Duration::from_secs(5);
@@ -39,6 +41,8 @@ const RETRY: Duration = Duration::from_secs(30);
 /// How long the alerts may take to finish what they do when the program is told to stop. A message
 /// that was not sent waits in its file for the next start.
 const LAST: Duration = Duration::from_secs(3);
+/// The least time between two questions to the Git server of an app. Messages that come sooner are answered together.
+const APART: Duration = Duration::from_secs(10);
 
 /// What `serve` needs besides its socket and the answer to "who is this?".
 pub struct Options {
@@ -229,12 +233,89 @@ fn finish(thread: &JoinHandle<()>) {
     }
 }
 
+/// What the thread of a stack wakes up for, besides the time.
+#[derive(Debug)]
+enum Signal {
+    /// A Git server says that there is something new.
+    Commits,
+    /// The stack is gone or changed, or `serve` stops.
+    Stop,
+}
+
 /// The thread that watches one stack.
 struct Watching<M> {
     site: Arc<Site<M>>,
-    /// Dropped to end it.
-    stop: Option<mpsc::Sender<()>>,
+    tell: mpsc::Sender<Signal>,
     thread: JoinHandle<()>,
+}
+
+impl<M> Watching<M> {
+    fn end(&self) {
+        // It has ended already when nobody listens.
+        drop(self.tell.send(Signal::Stop));
+    }
+}
+
+/// The door for the messages of Git servers, on a thread of its own.
+struct Doorkeeper {
+    door: Arc<Door>,
+    /// Dropped to end it.
+    stop: tokio::sync::oneshot::Sender<()>,
+    thread: JoinHandle<()>,
+    /// The apps whose webhook could not be read, which is said once.
+    said: Vec<Number>,
+}
+
+impl Doorkeeper {
+    fn new<M: Machine + Send + Sync + 'static>(data: &Path, machine: M) -> Option<Self> {
+        let door = Arc::new(Door::default());
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (theirs, data) = (door.clone(), data.to_owned());
+        std::thread::Builder::new()
+            .name("webhooks".to_owned())
+            .spawn(move || {
+                // Without it new commits are found by the look of every minute.
+                if let Err(error) = theirs.serve(&data, move || machine.now(), stopped) {
+                    log(&format!("no webhook is taken: {error}"));
+                }
+            })
+            .map(|thread| Self {
+                door,
+                stop,
+                thread,
+                said: Vec::new(),
+            })
+            .inspect_err(|error| log(&format!("no webhook is taken: {error}")))
+            .ok()
+    }
+
+    /// Opens the webhooks of the apps that are watched now, and closes every other.
+    fn keep<M: Machine + 'static>(&mut self, watchers: &[Watching<M>]) {
+        let mut open = Vec::new();
+        for one in watchers.iter().filter(|one| one.site.managed) {
+            let Ok(ready) = &one.site.ready else { continue };
+            match webhook::of(&ready.stack, &ready.machine) {
+                Ok(found) => {
+                    self.said.retain(|number| *number != one.site.number);
+                    let tell = one.tell.clone();
+                    // Nobody listens when the app is gone meanwhile.
+                    let wake: Knock = Box::new(move || drop(tell.send(Signal::Commits)));
+                    open.extend(found.map(|found| (found, wake)));
+                }
+                Err(error) if !self.said.contains(&one.site.number) => {
+                    log(&format!("{} {}: {error}", one.site.number, one.site.name));
+                    self.said.push(one.site.number);
+                }
+                Err(_) => {}
+            }
+        }
+        self.door.set(open);
+    }
+
+    fn end(self) {
+        drop(self.stop);
+        finish(&self.thread);
+    }
 }
 
 /// Reads the list again and again, and keeps one watcher for every stack that wants one.
@@ -261,6 +342,10 @@ fn supervise<M>(
             .inspect_err(|error| log(&format!("no copies are sent: {error}")))
             .ok()
     });
+    let mut doorkeeper = apps
+        .is_some()
+        .then(|| Doorkeeper::new(data, machine(&panel_copies::own(data))))
+        .flatten();
     let mut said = None;
     loop {
         match read(data) {
@@ -281,12 +366,18 @@ fn supervise<M>(
         if let Some(apps) = apps {
             keep(&mut watchers, &panel.sites(), data, apps, &panel.launch());
         }
+        if let Some(doorkeeper) = &mut doorkeeper {
+            doorkeeper.keep(&watchers);
+        }
         if !matches!(stopped.recv_timeout(reread), Err(RecvTimeoutError::Timeout)) {
             break;
         }
     }
-    for watching in &mut watchers {
-        watching.stop = None;
+    if let Some(doorkeeper) = doorkeeper {
+        doorkeeper.end();
+    }
+    for watching in &watchers {
+        watching.end();
     }
     let copier = copier.map(|(stop, thread)| {
         drop(stop);
@@ -375,9 +466,9 @@ fn keep<M>(
 ) where
     M: Machine + Send + Sync + 'static,
 {
-    for watching in watchers.iter_mut() {
+    for watching in watchers.iter() {
         if !sites.iter().any(|site| Arc::ptr_eq(site, &watching.site)) {
-            watching.stop = None;
+            watching.end();
         }
     }
     // One that still runs keeps its place: it holds the lock of its stack until it ends.
@@ -390,18 +481,18 @@ fn keep<M>(
         if !wanted || watchers.iter().any(|one| one.site.number == site.number) {
             continue;
         }
-        let (stop, stopped) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
         let theirs = site.clone();
         let data = data.to_owned();
         let apps = apps.clone();
         let launch = launch.clone();
         let thread = std::thread::Builder::new()
             .name(format!("watch {}", site.number))
-            .spawn(move || watch_one(&theirs, &stopped, &data, &apps, &launch));
+            .spawn(move || watch_one(&theirs, &told, &data, &apps, &launch));
         match thread {
             Ok(thread) => watchers.push(Watching {
                 site: site.clone(),
-                stop: Some(stop),
+                tell,
                 thread,
             }),
             Err(error) => note(site, Some(&format!("cannot start watching: {error}"))),
@@ -412,7 +503,7 @@ fn keep<M>(
 /// Watches a stack until told to stop. What goes wrong is tried again later.
 fn watch_one<M: Machine>(
     site: &Site<M>,
-    stopped: &mpsc::Receiver<()>,
+    told: &mpsc::Receiver<Signal>,
     data: &Path,
     apps: &Apps,
     launch: &Launch,
@@ -420,13 +511,46 @@ fn watch_one<M: Machine>(
     loop {
         // A panic ends this try only. The hook writes where it was.
         let why = catch_unwind(AssertUnwindSafe(|| {
-            look_until(site, stopped, data, apps, launch)
+            look_until(site, told, data, apps, launch)
         }))
         .unwrap_or_else(|_| Some("watching broke off".to_owned()));
         let Some(why) = why else { return };
         note(site, Some(&why));
-        if !matches!(stopped.recv_timeout(RETRY), Err(RecvTimeoutError::Timeout)) {
+        // The next try asks for new commits by itself.
+        if rest(told, RETRY, RETRY, || {}) {
             return;
+        }
+    }
+}
+
+/// Waits this long, and calls `look` meanwhile when a Git server said that there is something new: `apart` after the
+/// last time at the earliest, and once for all that was said until then. Whether it was told to stop.
+fn rest(
+    told: &mpsc::Receiver<Signal>,
+    time: Duration,
+    apart: Duration,
+    mut look: impl FnMut(),
+) -> bool {
+    let start = Instant::now();
+    let until = start + time;
+    let mut next = start + apart;
+    let mut wanted = false;
+    loop {
+        let now = Instant::now();
+        if now >= until {
+            return false;
+        }
+        if wanted && now >= next {
+            wanted = false;
+            look();
+            next = Instant::now() + apart;
+            continue;
+        }
+        let wake = if wanted { until.min(next) } else { until };
+        match told.recv_timeout(wake.saturating_duration_since(now)) {
+            Ok(Signal::Commits) => wanted = true,
+            Ok(Signal::Stop) | Err(RecvTimeoutError::Disconnected) => return true,
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -434,7 +558,7 @@ fn watch_one<M: Machine>(
 /// Looks again and again. Gives nothing when told to stop, else why it cannot watch.
 fn look_until<M: Machine>(
     site: &Site<M>,
-    stopped: &mpsc::Receiver<()>,
+    told: &mpsc::Receiver<Signal>,
     data: &Path,
     apps: &Apps,
     launch: &Launch,
@@ -493,13 +617,16 @@ fn look_until<M: Machine>(
                 }
             }
         }
-        for line in watcher.look() {
-            log(&format!(
-                "{} {} {}: {line}",
-                site.number, site.name, site.environment
-            ));
-        }
-        if !matches!(stopped.recv_timeout(every), Err(RecvTimeoutError::Timeout)) {
+        let write = |lines: Vec<String>| {
+            for line in lines {
+                log(&format!(
+                    "{} {} {}: {line}",
+                    site.number, site.name, site.environment
+                ));
+            }
+        };
+        write(watcher.look());
+        if rest(told, every, APART, || write(watcher.look_for_commits())) {
             return None;
         }
     }
@@ -522,4 +649,47 @@ fn note<M>(site: &Site<M>, why: Option<&str>) {
 /// A log that is gone must not stop the alerts.
 fn log(line: &str) {
     drop(writeln!(std::io::stdout(), "{line}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_answered_together_and_not_too_soon() {
+        let (tell, told) = mpsc::channel();
+        for _ in 0..50 {
+            tell.send(Signal::Commits).unwrap();
+        }
+        let start = Instant::now();
+        let mut looks = Vec::new();
+        let more = tell.clone();
+        let stopped = rest(
+            &told,
+            Duration::from_millis(700),
+            Duration::from_millis(200),
+            || {
+                if looks.is_empty() {
+                    // Said while the Git server was being asked, so it may know more by now.
+                    more.send(Signal::Commits).unwrap();
+                }
+                looks.push(start.elapsed());
+            },
+        );
+        assert!(!stopped);
+        assert_eq!(looks.len(), 2, "{looks:?}");
+        assert!(looks[0] >= Duration::from_millis(200));
+        assert!(looks[1] >= looks[0] + Duration::from_millis(200));
+    }
+
+    #[test]
+    fn being_told_to_stop_ends_the_wait() {
+        let (tell, told) = mpsc::channel();
+        let long = Duration::from_mins(5);
+        tell.send(Signal::Commits).unwrap();
+        tell.send(Signal::Stop).unwrap();
+        assert!(rest(&told, long, long, || unreachable!("too soon")));
+        drop(tell);
+        assert!(rest(&told, long, long, || {}));
+    }
 }

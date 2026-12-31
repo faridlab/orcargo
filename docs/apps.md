@@ -176,6 +176,25 @@ orcargo follow blog on             # also for an app that was made before
 - It waits while another change of the app runs, while [releases are held](guide/updates.md#which-releases-an-environment-takes), and while the last change is not settled.
 - A commit that you built with `orcargo build` and did not start is not started by itself either.
 
+**Within seconds, with a webhook.** Without one a new commit is found within a minute, and nothing has to be set up. With one the Git server says
+"look now", and Orcargo asks it at once. The app needs a public name at a [public gateway](guide/addresses.md) on Linux:
+
+```sh
+orcargo webhook blog on            # shows an address and a secret, the secret this once
+orcargo webhook blog               # the address again, and what is still missing
+orcargo webhook blog on --new-secret
+orcargo webhook blog off
+```
+
+- **GitHub, Gitea, Forgejo:** add a webhook to the repository with this address and secret, for pushes only.
+- **GitLab** (19.0 or newer) makes a signing token itself. Give it the address first, then run `orcargo webhook blog on --token` and enter the
+  token; it does not show while you type. The older "secret token" of GitLab is sent as it is and is no signature, so it is not taken.
+- A gateway that an older Orcargo made has to be made anew once: `orcargo gateway install --public`. It says so and asks; the names do not answer for
+  a few seconds.
+- What the message says is not used. Orcargo asks the Git server itself, and for messages at most every ten seconds, so a false or an old one changes nothing.
+- When messages do not arrive, for example while `serve` is stopped, the look of every minute finds the commit.
+- With SELinux, as on Fedora and RHEL, the system can forbid the gateway to reach `serve`. The Git server then shows `503` for its messages.
+
 **What goes into the build** is a copy of the folder, without:
 
 - what `.gitignore` names, there and in the folders below it, and in the folders above when they are in the same Git repository;

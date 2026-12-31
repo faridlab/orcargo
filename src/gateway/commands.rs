@@ -7,8 +7,8 @@ use std::path::Path;
 use super::name::Name;
 use super::plan::{self, Standing, PER_MACHINE, PER_STACK};
 use super::{
-    apply, caddy, docker, file, gather, release, unserved, way, Applied, GatewayError, Gathered,
-    Projects, Round, HTTPS_PORT, PORT,
+    apply, caddy, docker, file, gather, no_door, ours, release, unserved, url, way, Applied,
+    GatewayError, Gathered, Projects, Round, HTTPS_PORT, PORT,
 };
 use crate::asker::Asker;
 use crate::config::Stack;
@@ -20,6 +20,7 @@ use crate::report::{Finding, Outcome};
 use crate::stacks::{self, ListError, Which};
 use crate::store::{AccessError, Change, Number, Store, What};
 use crate::update::Person;
+use crate::webhook::{self, door};
 
 /// The container, volume and network of our name, when they are ours to use.
 struct Found {
@@ -196,6 +197,7 @@ fn agree(
     data: &str,
     old: Option<&docker::Row>,
     not_served: &[String],
+    door: Option<&str>,
 ) -> bool {
     let name = docker::NAME;
     let make = if old.is_some() { "make anew" } else { "make" };
@@ -233,6 +235,11 @@ fn agree(
             "It listens on 127.0.0.1 and ::1, port {port}: only this machine reaches it."
         ));
     }
+    if let Some(folder) = door {
+        lines.push(format!(
+            "It sees one folder of this machine, {folder}, where `orcargo serve` takes the webhooks of your apps."
+        ));
+    }
     lines.extend([
         "It gets a read-only file system, no right but listening on a low port, and no Docker socket."
             .to_owned(),
@@ -267,7 +274,9 @@ pub fn install<M: Machine + Send + 'static>(
     let running = old.filter(|row| row.state == "running");
     let runs = running.is_some_and(|row| row.port == Some(kind.port) && row.https == kind.https);
     let current = |row: &docker::Row| {
-        row.image == docker::IMAGE && row.networks.iter().any(|one| one == docker::NETWORK)
+        row.image == docker::IMAGE
+            && row.networks.iter().any(|one| one == docker::NETWORK)
+            && (kind.https.is_none() || row.door.is_some())
     };
     if runs && old.is_some_and(current) {
         person.show("The gateway runs already; applying what changed.");
@@ -284,10 +293,19 @@ pub fn install<M: Machine + Send + 'static>(
         }
     }
     let not_served = not_served(data, projects, kind.https.is_some())?;
-    if !agree(person, &kind, mark, old, &not_served) {
+    let folder = door::folder(data);
+    let door = folder
+        .to_str()
+        .filter(|_| door::REACHABLE && kind.https.is_some());
+    if !agree(person, &kind, mark, old, &not_served, door) {
         return Err(GatewayError::NotAgreed);
     }
     Store::create(data)?;
+    if door.is_some() {
+        door::make_folder(data).map_err(|error| {
+            GatewayError::File(format!("cannot make {}: {error}", folder.display()))
+        })?;
+    }
     // Fetched before the old one goes, so that a failed download leaves it running.
     docker::fetch(host).map_err(GatewayError::Docker)?;
     // The network first: Docker gives its name to one only, so of two installs at once one stops
@@ -319,25 +337,14 @@ pub fn install<M: Machine + Send + 'static>(
             question: kind.question.as_ref(),
         });
         let empty = caddy::config(address, &[], public.as_ref()).to_string();
-        if let Some(old) = &found.container {
-            docker::remove(host, &old.id).map_err(GatewayError::Docker)?;
-        }
         let made = docker::Made {
             data: mark,
             port: kind.port,
             https: kind.https,
             address,
+            door,
         };
-        start(host, &made, &empty, person)?;
-        if found.network_before {
-            // It holds nothing any more, and does no harm where it cannot go.
-            if let Err(why) = docker::remove_network(host, docker::NETWORK_BEFORE) {
-                person.show(&format!(
-                    "The network `{}` of the gateway before stays: {why}",
-                    docker::NETWORK_BEFORE
-                ));
-            }
-        }
+        replace(host, &found, &made, &empty, person)?;
     }
     remember(data, host, &kind)?;
     person.show(&if kind.https.is_some() {
@@ -351,6 +358,47 @@ pub fn install<M: Machine + Send + 'static>(
         )
     });
     apply(data, host, projects, Round::Now)
+}
+
+/// Puts a new container where the one before was, and takes away what only that one needed.
+fn replace(
+    host: &dyn Machine,
+    found: &Found,
+    made: &docker::Made<'_>,
+    empty: &str,
+    person: &mut dyn Person,
+) -> Result<(), GatewayError> {
+    if let Some(old) = &found.container {
+        docker::remove(host, &old.id).map_err(GatewayError::Docker)?;
+    }
+    if let Err(why) = start(host, made, empty, person) {
+        // A Docker that runs elsewhere, or may not see the data folder, cannot give it. The names go first.
+        let Some(folder) = made.door.filter(|folder| why.to_string().contains(folder)) else {
+            return Err(why);
+        };
+        person.show(&format!(
+            "Docker cannot give the gateway the folder {folder}, so it is made without it and no webhook answers. {why}"
+        ));
+        start(
+            host,
+            &docker::Made {
+                door: None,
+                ..*made
+            },
+            empty,
+            person,
+        )?;
+    }
+    if found.network_before {
+        // It holds nothing any more, and does no harm where it cannot go.
+        if let Err(why) = docker::remove_network(host, docker::NETWORK_BEFORE) {
+            person.show(&format!(
+                "The network `{}` of the gateway before stays: {why}",
+                docker::NETWORK_BEFORE
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Makes the container and starts it. The container is made first: of two that do this at once,
@@ -964,6 +1012,63 @@ pub(crate) const CERTIFICATES: &str = "certificates";
 /// Whether a finding of this label is about the gateway or a certificate.
 pub(crate) fn of_names(label: &str) -> bool {
     label == RUNNING || label == CERTIFICATES || label.split(' ').next() == Some("certificate")
+}
+
+/// How a Git server reaches the webhook of an app.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Ways {
+    /// Its addresses, one for each public name.
+    pub addresses: Vec<String>,
+    /// What is missing before a message gets through.
+    pub missing: Vec<String>,
+}
+
+/// Where the webhook of this app answers, and what is missing for that.
+///
+/// # Errors
+/// When the file of the gateway cannot be read.
+pub fn webhook_ways(
+    stack: &Stack,
+    host: &dyn Machine,
+    data: &Path,
+    webhook: &webhook::Id,
+) -> Result<Ways, GatewayError> {
+    let state = file::read(host, data).map_err(GatewayError::File)?;
+    let mut ways = Ways::default();
+    if !state.installed || !state.public {
+        ways.missing
+            .push("a public gateway: `orcargo gateway install --public`".to_owned());
+        return Ok(ways);
+    }
+    let its = state.names.iter().filter(|holder| {
+        holder.folder == stack.folder
+            && holder.environment == stack.environment
+            && !holder.name.is_local()
+    });
+    for holder in its {
+        let name = &holder.name;
+        let site = url(name, state.port, state.https_port);
+        ways.addresses.push(format!("{site}{}", webhook.path()));
+        if !holder.certificate {
+            ways.missing.push(format!(
+                "a certificate for {name}; `orcargo gateway status` says what it waits for"
+            ));
+        }
+    }
+    if ways.addresses.is_empty() {
+        ways.missing.push(format!(
+            "a public name for the app: `orcargo gateway add {} <name> --service <service> --port <port>`",
+            stack.name
+        ));
+    }
+    let gateway = docker::containers(host)
+        .and_then(|(rows, _)| ours(data, &rows).map(|(row, _)| no_door(row)));
+    match gateway {
+        Ok(None) => {}
+        Ok(Some(why)) => ways.missing.push(why.to_owned()),
+        Err(why) => ways.missing.push(why),
+    }
+    Ok(ways)
 }
 
 /// Whether the gateway runs, for a stack with names, when the file says one is installed.

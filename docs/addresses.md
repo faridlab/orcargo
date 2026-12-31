@@ -102,7 +102,8 @@ One function does it, for `serve` and for the commands, under one lock:
 
 - **A configuration that Caddy refuses changes nothing.** Visitors keep the last good one, also after a restart of the gateway. `gateway
   status` says what was refused. *Proof:* a broken one is refused while requests go on, and the gateway starts again with the good one.
-- **Nothing of the data folder is mounted.** The configuration goes in through the input of a program in the container, and the last good
+- **Nothing of the data folder is mounted but one folder with a socket.** A public gateway on Linux gets `hook/` read-only: `serve` takes the
+  webhooks of the apps there, and nothing else is ever in it. The database, the keys and the files of apps stay out of reach. The configuration goes in through the input of a program in the container, and the last good
   one is kept in a volume of the gateway. A container without rights over files cannot read the files of another user on Linux; on
   a Mac it can, so a test there does not show it.
 - **Loading drops no request.** Tried: 150 requests during three reloads, all answered. **Open WebSockets are cut by a load**; they
@@ -169,6 +170,10 @@ an update that works and one that fails gets answers of the app or this page, an
 - **The panel is never reachable through it.** It is not an address that can be chosen: an address leads to a container of a stack in the
   list, and the panel is none. *Proof:* no input of an address, from the file, the page or the terminal, ends in the panel, the host or the
   control socket.
+- **One address of an app with a webhook leads to `serve`, and not to its panel:** `POST /.well-known/orcargo/hook/<32 random characters>`, over https
+  only, with at most 1 MB. Behind it is a socket that knows the webhooks and nothing else: no page, no API, no session. All it can do is
+  let `serve` ask the Git server of that app. *Proof:* every other path gets `404` there, a wrong signature `401`, and a message that is too large
+  is cut off; none of them wakes an app.
 - **Text in the configuration is never put together as text.** It is JSON, built from types that were read before. *Proof:* a test tries
   names and services with quotes, braces, newlines and `{env.…}`, which Caddy would replace.
 - **A name that nobody has gets status `421` and no text.** By itself Caddy answers `200`, so a wrong name would look healthy.

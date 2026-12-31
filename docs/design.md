@@ -55,6 +55,7 @@ their documentation, never code. We read them; we did not run them.
 | `orcargo update <version>` | Runs the update steps in order and stops at the first failure | Yes | 2 |
 | `orcargo rollback` | Goes back to the previous version; with `--to`, to one of the last five of an app from code or an image | Yes | 2 |
 | `orcargo follow <app> [on\|off]` | Whether `serve` builds and starts new commits of the app's Git server | Only the choice | |
+| `orcargo webhook <app> [on\|off]` | The address where a Git server says "look now", and its secret | Only these two | |
 | `orcargo versions` | Lists those five, with the moment of the newest backup that has the data of each | No | |
 | `orcargo install <version>` | The first start on a new server | Yes | 2 |
 | `orcargo deploy <version>` | From a laptop: sends the files of a version, and installs or updates on the server | Yes | 2 |
@@ -266,6 +267,12 @@ of a look, so that a slow server holds up no alert. A new commit becomes a build
 `git.commit` before it is built, and by every other fetch too: one that does not work is tried once, not every minute. The choice stands in
 `follow.json` with its moment. Whether a person went back since then comes from the history, so it counts wherever they did it. It is read again under
 the lock before the new version starts, because a person can go back while it is built. Nobody is asked before the update: whoever switched it on agreed.
+
+**A webhook only says "look now".** Nothing in the message is believed or read: not the commit, the branch or the repository. It wakes the thread of
+its app, which asks the Git server as it does every minute, at least ten seconds after the last time; messages in between count as one. So an old
+message that is sent again, or a stolen one, can cause a question and nothing else, and a lost one costs a minute. The signature is checked over the
+whole body, which is not kept, and a wrong one gets `401`. The messages arrive at a socket of their own (`src/webhook/door.rs`) and not at the port of the
+panel: the page and the API are not behind it. See [the gateway](addresses.md#safety).
 
 **What watches a stack also makes its scheduled backups,** because the same program can then tell when one failed or never began. A backup
 is a program of its own, as an order of the page is, so it goes on when the panel stops. Each moment of the schedule starts at most one:

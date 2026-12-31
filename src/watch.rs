@@ -433,10 +433,7 @@ impl<'a> Watcher<'a> {
 
     /// Looks once, and sends what is new. The answer is what to write in the log.
     pub fn look(&mut self) -> Vec<String> {
-        // During an update the application is stopped on purpose, and somebody is looking.
-        if self.machine.locked(&lock::change_file(self.stack))
-            || first_build(self.stack, self.machine)
-        {
+        if self.is_being_changed() {
             return Vec::new();
         }
         let before = self.memory.clone();
@@ -458,16 +455,36 @@ impl<'a> Watcher<'a> {
         // Last, so that everything above saw the stack before a backup may stop it.
         if let Some(moment) = due {
             self.back_up(moment, &mut log);
-        } else if let Some(follow) = self.follow {
-            // What it says is told at the next look, so a Git server that is slow holds up no other alert.
-            let seen = follow();
-            self.commits = seen.finding;
-            if let Some(begun) = seen.begun {
-                log.push(begun);
-                self.await_news(follow::LABEL, &mut log);
-            }
+        } else {
+            self.follow_commits(&mut log);
         }
         log
+    }
+
+    /// Asks the Git server between two looks, because somebody said that there is something new. What is being changed
+    /// is left alone; the next look asks again.
+    pub(crate) fn look_for_commits(&mut self) -> Vec<String> {
+        let mut log = Vec::new();
+        if !self.is_being_changed() {
+            self.follow_commits(&mut log);
+        }
+        log
+    }
+
+    /// During an update the application is stopped on purpose, and somebody is looking.
+    fn is_being_changed(&self) -> bool {
+        self.machine.locked(&lock::change_file(self.stack)) || first_build(self.stack, self.machine)
+    }
+
+    /// What it says is told at the next look, so a Git server that is slow holds up no other alert.
+    fn follow_commits(&mut self, log: &mut Vec<String>) {
+        let Some(follow) = self.follow else { return };
+        let seen = follow();
+        self.commits = seen.finding;
+        if let Some(begun) = seen.begun {
+            log.push(begun);
+            self.await_news(follow::LABEL, log);
+        }
     }
 
     /// Takes one finding as everything there is to see: for the panel itself, which has no containers. Without one

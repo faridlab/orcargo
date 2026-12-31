@@ -388,6 +388,11 @@ Between the two commands the name answers nothing, so run them together. Until t
 it and the new one is shown as "name taken". Going back is the same the other way round. The proxy and its stack keep running
 for the names that are still theirs.
 
+## What the gateway sees of the server
+
+A public gateway on Linux sees one folder of the data folder of Orcargo, `hook`, and can only read it. `orcargo serve` takes the
+[webhooks of apps](../apps.md#start-from-code-in-a-folder) there. The panel does not answer in it.
+
 ## Taking it away
 
 ```sh

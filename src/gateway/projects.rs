@@ -20,6 +20,7 @@ use crate::config::Stack;
 use crate::machine::Machine;
 use crate::probe::{self, message_of};
 use crate::store::Number;
+use crate::webhook;
 
 /// After a success, asked again after this long, for what a Compose file takes from other files.
 const AGAIN: Duration = Duration::from_mins(5);
@@ -273,6 +274,12 @@ impl<M: Machine + Send + 'static> Projects<M> {
     /// Whether the containers of this app were removed in the panel.
     pub(super) fn removed(&self, stack: &Stack) -> bool {
         act::removed(stack, &(self.machine)(stack))
+    }
+
+    /// The webhook of this app. One that cannot be read counts as none here; `serve` says why.
+    pub(super) fn webhook(&self, stack: &Stack) -> Option<webhook::Id> {
+        let found = webhook::of(stack, &(self.machine)(stack));
+        found.ok().flatten().map(|found| found.id)
     }
 
     /// Takes what has answered, and asks again when something changed. It does not wait.

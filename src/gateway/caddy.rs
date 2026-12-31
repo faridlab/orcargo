@@ -6,10 +6,12 @@ use std::num::NonZeroU16;
 
 use serde_json::{json, Value};
 
+use super::docker;
 use super::file::Question;
 use super::leads;
 use super::name::Name;
 use super::plan::Upstream;
+use crate::webhook::{self, door};
 
 /// Where Caddy takes new configurations: a socket inside its container, not a port.
 pub const SOCKET: &str = "/run/caddy-admin.sock";
@@ -38,6 +40,28 @@ pub struct Route<'a> {
     pub upstreams: &'a [Upstream],
     /// The port inside them.
     pub port: NonZeroU16,
+    /// The webhook of the app, which a public gateway passes on to `serve`.
+    pub webhook: Option<&'a webhook::Id>,
+}
+
+/// Passes the messages of a Git server on, for one exact address. All else at this name goes to the app.
+fn message(name: &Name, webhook: &webhook::Id) -> Value {
+    json!({
+        "match": [{
+            "host": dotted(std::iter::once(name)),
+            "method": ["POST"],
+            "path": [webhook.path()],
+        }],
+        "handle": [
+            {"handler": "request_body", "max_size": webhook::LARGEST},
+            {
+                "handler": "reverse_proxy",
+                "upstreams": [{"dial": format!("unix/{}/{}", docker::DOOR, door::SOCKET)}],
+                "transport": {"protocol": "http", "dial_timeout": "3s", "response_header_timeout": "10s"},
+            },
+        ],
+        "terminal": true,
+    })
 }
 
 /// The one page of the gateway. It names no stack, service or address. The styles are on the
@@ -212,7 +236,10 @@ pub fn config(listen: Ipv4Addr, routes: &[Route<'_>], public: Option<&Public<'_>
             let mut secure: Vec<Value> = routes
                 .iter()
                 .filter(|route| public.certificates.contains(route.name))
-                .map(handle)
+                .flat_map(|route| {
+                    let message = route.webhook.map(|webhook| message(route.name, webhook));
+                    message.into_iter().chain([handle(route)])
+                })
                 .collect();
             secure.push(nobody());
             let mut secure = server(&format!("{listen}:443"), &secure);
@@ -266,6 +293,55 @@ mod tests {
         }
     }
 
+    fn webhook() -> webhook::Id {
+        webhook::Id::read("0123456789abcdef0123456789abcdef").unwrap()
+    }
+
+    #[test]
+    fn a_public_name_passes_one_address_on_to_the_door_before_the_app() {
+        let name = Name::parse("blog.example.com").unwrap();
+        let ups = [up(2)];
+        let webhook = webhook();
+        let route = Route {
+            name: &name,
+            upstreams: &ups,
+            port: NonZeroU16::new(8080).unwrap(),
+            webhook: Some(&webhook),
+        };
+        let public = |certificates| Public {
+            https_port: 443,
+            certificates,
+            email: None,
+            question: None,
+        };
+        let listen = Ipv4Addr::new(10, 0, 0, 2);
+        let config =
+            |public: &Public<'_>| config(listen, std::slice::from_ref(&route), Some(public));
+        let with = config(&public(BTreeSet::from([&name])));
+        let servers = &with["apps"]["http"]["servers"];
+        let first = &servers["secure"]["routes"][0];
+        assert_eq!(
+            first["match"],
+            json!([{
+                "host": ["blog.example.com", "blog.example.com."],
+                "method": ["POST"],
+                "path": ["/.well-known/orcargo/hook/0123456789abcdef0123456789abcdef"],
+            }])
+        );
+        assert_eq!(first["handle"][0]["max_size"], 1024 * 1024);
+        assert_eq!(
+            first["handle"][1]["upstreams"][0]["dial"],
+            "unix//orcargo-door/door.sock"
+        );
+        let app = &servers["secure"]["routes"][1]["handle"][0];
+        assert_eq!(app["upstreams"][0]["dial"], "172.20.0.2:8080");
+        // Not without https, where anybody on the way could read the address.
+        assert!(!servers["web"].to_string().contains("door.sock"));
+        assert!(!config(&public(BTreeSet::new()))
+            .to_string()
+            .contains("door.sock"));
+    }
+
     #[test]
     fn a_local_gateway_takes_visitors_from_its_own_network_only() {
         let config = config(Ipv4Addr::new(10, 0, 0, 2), &[], None);
@@ -308,16 +384,20 @@ mod tests {
                     name: &shop,
                     upstreams: &ups,
                     port,
+                    webhook: Some(&webhook()),
                 },
                 Route {
                     name: &blog,
                     upstreams: &[],
                     port,
+                    webhook: None,
                 },
             ],
             None,
         );
         assert_eq!(config["admin"]["listen"], "unix//run/caddy-admin.sock");
+        // A webhook needs a public gateway.
+        assert!(!config.to_string().contains("door.sock"));
         let server = &config["apps"]["http"]["servers"]["web"];
         assert_eq!(server["listen"], json!(["10.0.0.2:80"]));
         assert_eq!(server["automatic_https"]["disable"], true);
