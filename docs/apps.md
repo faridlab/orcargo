@@ -112,6 +112,8 @@ orcargo versions                                         # the last five that ra
 orcargo rollback --to 20261230-143012 --database keep
 ```
 
+![The window that goes back to an earlier version, with the choice about the data](images/versions.png)
+
 In the browser, the card **Earlier versions** of the app does the same: **Go back…** beside a version. An operator may do that with the data as it is;
 putting data back takes an owner, their password and the name of the app.
 
@@ -154,6 +156,8 @@ In both:
 
 `orcargo build blog --git <address>` changes any of this later, also for an app that was made from a folder; the same address keeps its key.
 Submodules and files in Git LFS are not fetched. The server must be reachable from a container: `localhost` is not this machine there.
+
+![The card of the code of an app: its Git server, and that new commits go live by themselves](images/commits.png)
 
 **New commits go live by themselves** for an app that you make with `orcargo create --git`, or in the browser while that box is ticked. While `orcargo serve` runs, it asks the Git server once
 a minute for the newest commit of the branch, builds it, and updates to it as `orcargo update` does, without a question. Whoever may push to that

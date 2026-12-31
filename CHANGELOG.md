@@ -5,20 +5,31 @@ break something, and says so here.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-31
+
+New commits go live by themselves, and an app goes back to one of its last five versions without a build.
+
 **Before you upgrade:**
 
-- Going back to 0.17.0 after a new commit went live by itself: 0.17.0 does not show those updates in the history. The apps keep running.
+- Nothing breaks. No field of `--json` or the API went away, and the database did not change. The apps you have stay as they are: their new commits
+  wait for you until you switch it on.
+- Going back to 0.17.0 after a new commit went live by itself: 0.17.0 does not show those updates in the history. After an owner switched this on
+  or off on the page, the screen **Activity** does not open in 0.17.0 either. The apps keep running, nothing is lost, and 0.18.0 shows it all again.
 
 **New:**
 
 - An app from code or from an image goes back to one of its last five versions, without a build: `orcargo versions` lists them, and
   `orcargo rollback --to <version>` starts one. You say whether the data stays or goes back to the backup of that version. When it does not work on the
   data as it is, the version that ran before starts again by itself. The page of the app has it too, in the card **Earlier versions**.
-  See [back to an earlier version](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#back-to-an-earlier-version).
+  See [back to an earlier version](https://github.com/faridlab/orcargo/blob/v0.18.0/docs/apps.md#back-to-an-earlier-version).
 - New commits go live by themselves: `orcargo serve` asks the Git server of an app once a minute, builds a new commit and updates to it. It is on for
   a new app from a Git server, unless you add `--no-follow` or take the tick away. For an app from before, `orcargo follow <app> on` or the card **Code**
   switches it on. Going back to an earlier version pauses it.
-  See [start from code in a folder](https://github.com/faridlab/orcargo/blob/main/docs/apps.md#start-from-code-in-a-folder).
+  See [start from code in a folder](https://github.com/faridlab/orcargo/blob/v0.18.0/docs/apps.md#start-from-code-in-a-folder).
+
+**Not in it yet:** Orcargo asks the Git server; a server that tells Orcargo of a commit comes later. An app still needs a `Dockerfile`, and submodules
+and files in Git LFS are not fetched. A commit that does not work is told after about four to six minutes. It was tried with Git servers of our
+own, not with a private repository at GitHub or GitLab.
 
 **Better:**
 

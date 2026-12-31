@@ -249,8 +249,13 @@ The rest of what builds do by themselves moved to 0.18.0, so that this could be 
 
 ## 0.18.0: new versions by themselves
 
+What makes a build easier to begin moved to 0.19.0, so that this could be used first.
+
 - [x] **6.5** Going back to one of the last five versions takes seconds; nothing is built again. `core`
 - [x] **6.6** New commits go live by themselves: Orcargo asks the Git server every minute. This can be switched off. `build`
+
+## 0.19.0: easier to begin with your code
+
 - [ ] **6.7** A webhook that only says "look now". It is signed, and Orcargo then asks the Git server itself. `server`
   *Proof:* a request with a wrong signature, an old one sent again, and a very large one change nothing.
 - [ ] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
@@ -259,7 +264,7 @@ The rest of what builds do by themselves moved to 0.18.0, so that this could be 
 - [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [ ] **6.11** New app, build output as it happens, and versions on the page. `page`
 
-## 0.19.0: daily work and trouble
+## 0.20.0: daily work and trouble
 
 - [ ] **8.1** Named tasks of an app, such as clearing a cache, from the terminal and the page; also at fixed times. `core`
 - [ ] **8.2** Alerts by webhook and email, beside Telegram; a message when a change ends. `core`
@@ -271,7 +276,7 @@ The rest of what builds do by themselves moved to 0.18.0, so that this could be 
 - [ ] **8.6** A restart from the page ends when the service is healthy, or says that it is not. `core`
 - [ ] **8.7** Protect an app with a password, or open it to some addresses only. `gateway`
 
-## 0.20.0: reach
+## 0.21.0: reach
 
 - [ ] **9.1** `orcargo open <server>` opens the tunnel and the panel. `server`
 - [ ] **9.2** The panel under a public name: only by choice, through the gateway, on a name no app can take, with the second
