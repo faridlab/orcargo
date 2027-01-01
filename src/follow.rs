@@ -423,7 +423,8 @@ mod tests {
             let orders = self.orders.clone();
             let launch: Launch = Box::new(move |_, _, order, file| {
                 orders.lock().unwrap().push(order.to_owned());
-                problem.map_or(Ok(()), |problem| job::fail(&file, 1, problem))
+                // Unlocked, as closing the file leaves it held while another test starts a program.
+                problem.map_or_else(|| file.unlock(), |problem| job::fail(&file, 1, problem))
             });
             let seen = look(&self.stack, &self.host, &launch);
             (seen.begun, seen.finding.unwrap())
@@ -518,7 +519,8 @@ mod tests {
         let jobs = Jobs::of(&world.stack);
         let (_, held) = jobs.begin("Back up", 1, None, Origin::Panel).unwrap();
         assert_eq!(world.look(ONE, None).0, None);
-        drop(held);
+        // Closing the file is not enough: a program that another test starts at this moment has it open too.
+        held.unlock().unwrap();
         assert!(world.look(ONE, None).0.is_some());
     }
 

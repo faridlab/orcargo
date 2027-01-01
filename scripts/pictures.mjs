@@ -201,6 +201,12 @@ const answers = {
   })),
   "GET activity": activity,
   "GET disk": diskLook,
+  "GET github": { connections: [{
+    number: 1, account: "example-team", organization: true, app: "orcargo-3f9a2c", since: now - 9 * DAY, apps: [],
+    install: "https://github.com/apps/orcargo-3f9a2c/installations/new", settings: "https://github.com/organizations/example-team/settings/apps/orcargo-3f9a2c",
+  }] },
+  "GET github/1/repositories": { installed: true, more: false, repositories: [["blog", true, 20 * MINUTE], ["shop", true, 5 * HOUR], ["website", false, 3 * DAY]]
+    .map(([name, hidden, ago], id) => ({ id: id + 1, name: `example-team/${name}`, private: hidden, branch: "main", pushed: now - ago })) },
   "GET addresses": {
     format: 1, seen_seconds_ago: 4, gateway: { state: "running", port: 80, https_port: 443, public: true, current: true }, notes: [],
     addresses: [[1, "shop.example.com", "web"], [3, "blog.example.com", "web"]].map(([stack, name, to], id) => ({
@@ -432,6 +438,20 @@ const pictures = {
       await see("Data folder");
       const typed = "dialog input:not([type=file]):not([type=radio]):not([type=checkbox])";
       for (const [at, text] of ["blog", "/data", "./migrate", "3000/health"].entries()) await fill(typed, text, at);
+    },
+  },
+  github: {
+    path: "stacks", height: 860, before: async () => {
+      await see("Everything is good.");
+      await click("New app from code");
+      await see("Data folder");
+      await fill("dialog input:not([type=file]):not([type=radio]):not([type=checkbox])", "blog");
+      const pick = (words) => run(`[...document.querySelectorAll("dialog label")].find((one) => one.innerText.startsWith(${JSON.stringify(words)})).querySelector("input").click()`);
+      await pick("A Git server");
+      await see("From GitHub");
+      if (!(await run('document.body.innerText.includes("Find a repository")'))) await pick("From GitHub");
+      await see("example-team/blog");
+      await pick("example-team/blog");
     },
   },
   versions: {

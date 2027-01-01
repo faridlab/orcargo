@@ -79,6 +79,7 @@ A `?` means Orcargo could not tell. It never shows that as good.
 | [![The window for a new app from code: a zip file or a Git server, the data folder, and the command before a start](docs/images/code.png)](docs/apps.md#start-from-code-in-a-folder)<br>**Your code,** from a zip file or a Git server, built and started | [![The list of commands, filled in for one environment and ready to copy](docs/images/commands.png)](docs/guide/serve.md#the-panel-in-the-browser)<br>**Commands,** filled in and ready to copy |
 | [![A build on the page: get the code, build, update, wait until healthy, and the new version runs](docs/images/build.png)](docs/apps.md#apps-without-a-dockerfile)<br>**A build,** step by step, also without a Dockerfile | [![The page of an app whose first version did not start: why, and the button to send new code](docs/images/refused.png)](docs/apps.md#start-from-code-in-a-folder)<br>**When it fails:** why, and what to do next |
 | [![The card of the code of an app: its Git server, and that new commits go live by themselves](docs/images/commits.png)](docs/apps.md#start-from-code-in-a-folder)<br>**New commits** go live by themselves, with a webhook at once | [![The window that goes back to an earlier version, with the choice about the data](docs/images/versions.png)](docs/apps.md#back-to-an-earlier-version)<br>**Back** to one of the last five versions, without a build |
+| [![The window for a new app from code, with the repositories of a GitHub account to choose from](docs/images/github.png)](docs/apps.md#connect-github)<br>**GitHub:** choose a repository, also a private one | [![Two services that need fixing: one whose health check fails, and one that ran out of memory, each with the last lines it wrote](docs/images/why.png)](docs/guide/browser.md)<br>**Why** a service is not well, with its last lines |
 
 The names and numbers in these pictures are invented. It works [on a phone](docs/guide/serve.md#on-a-phone) too.
 
@@ -102,7 +103,7 @@ brew install faridlab/tap/orcargo
 ```
 
 On a server, the script compares the checksum of the program and puts it in `/usr/local/bin`, or in `~/.local/bin` when you may not
-write there. `ORCARGO_VERSION=0.20.0` before `sh` takes that version.
+write there. `ORCARGO_VERSION=0.21.0` before `sh` takes that version.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/faridlab/orcargo/main/scripts/install.sh | sh
