@@ -63,6 +63,9 @@ struct Server {
     /// The versions of the images that were built here, and one that a container still uses.
     built: RefCell<Vec<String>>,
     used: Cell<&'static str>,
+    labels: RefCell<HashMap<String, &'static str>>,
+    asked: RefCell<Vec<String>>,
+    sick_page: Cell<&'static str>,
 }
 
 /// Lets the gateway in again.
@@ -124,6 +127,9 @@ impl Server {
             fetches: Cell::new(None),
             built: RefCell::default(),
             used: Cell::new("none"),
+            labels: RefCell::default(),
+            asked: RefCell::default(),
+            sick_page: Cell::new(""),
         }
     }
 
@@ -192,6 +198,19 @@ impl Server {
                 stderr: String::new(),
             });
         }
+        if line.starts_with("docker image inspect")
+            && line.contains("io.github.faridlab.orcargo.app")
+        {
+            let version = line.rsplit_once(':').unwrap().1;
+            self.asked.borrow_mut().push(format!("label {version}"));
+            let label = self.labels.borrow().get(version).copied();
+            return Some(Output {
+                success: true,
+                stdout: label
+                    .map_or_else(String::new, |label| serde_json::json!(label).to_string()),
+                stderr: String::new(),
+            });
+        }
         if line.starts_with("docker image inspect") {
             assert!(line.ends_with(&self.written_version()), "{line}");
             return Some(Output {
@@ -218,6 +237,21 @@ impl Server {
     fn health_of_the_app(&self, line: &str) -> Option<Output> {
         if line == "sh -c ask-page" {
             return Some(refused("404"));
+        }
+        if line.starts_with("sh -c set -eu") && line.contains("wget -q -T 5") {
+            let (_, page) = line.rsplit_once("):").unwrap();
+            let page = page.split('"').next().unwrap();
+            self.asked
+                .borrow_mut()
+                .push(format!("page {} {page}", self.written_version()));
+            return if page == self.sick_page.get() {
+                Some(refused("404"))
+            } else {
+                Some(Output {
+                    success: true,
+                    ..Output::default()
+                })
+            };
         }
         line.starts_with("docker inspect --format {{.RestartCount}}")
             .then(|| Output {
@@ -396,6 +430,10 @@ impl Machine for Server {
                 self.done.borrow_mut().pop();
                 self.up();
             }
+            "docker compose up -d app" => {
+                self.empty.set(false);
+                self.up();
+            }
             "restore" => {
                 let before = variables
                     .iter()
@@ -479,13 +517,7 @@ impl Person for Someone {
 }
 
 fn stack() -> Stack {
-    let folder =
-        std::env::temp_dir().join(format!("orcargo-update-{:?}", std::thread::current().id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join(config::FILE_NAME);
-    std::fs::write(
-        &path,
-        "
+    stack_from("
 version: 1
 name: shop
 environments:
@@ -500,9 +532,15 @@ environments:
       after_migrate: [start]
     rollback: {restore_database: [stop, restore]}
     install: [database, migrate, start]
-",
-    )
-    .unwrap();
+")
+}
+
+fn stack_from(text: &str) -> Stack {
+    let folder =
+        std::env::temp_dir().join(format!("orcargo-update-{:?}", std::thread::current().id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(config::FILE_NAME);
+    std::fs::write(&path, text).unwrap();
     let mut stack = config::load(&path, None).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     stack.folder = "/srv/shop".into();
@@ -1887,4 +1925,212 @@ fn a_stack_that_was_not_made_in_the_panel_goes_back_one_version_only() {
     let (error, _) = back_to(&server, "1.0", Some(Database::Keep));
     assert!(error.unwrap().to_string().contains("made in the panel"));
     assert_eq!(server.did(), "");
+}
+
+const OWNER_FILES: &str = include_str!("fixtures/code-app.yaml");
+const CODE_COMPOSE: &str = "services:\n  app:\n    image: \"${APP_IMAGE:?}:${APP_VERSION:?}\"\n    pull_policy: never\n    restart: unless-stopped\n    env_file: .env\n";
+
+fn code_with_settings() -> (Server, Stack) {
+    let server = Server::new();
+    let mut stack = stack_from(OWNER_FILES);
+    stack.file = stack.folder.join(config::FILE_NAME);
+    let env = format!("APP_VERSION=1.0\nAPP_IMAGE={CODE}\n");
+    server.files.borrow_mut().extend([
+        (stack.file.clone(), OWNER_FILES.to_owned()),
+        (stack.folder.join("compose.yaml"), CODE_COMPOSE.to_owned()),
+        (stack.folder.join(".env"), env),
+    ]);
+    server
+        .built
+        .borrow_mut()
+        .extend(["1.0".to_owned(), "2.0".to_owned()]);
+    server.checked.set(false);
+    server.health.set("");
+    (server, stack)
+}
+
+const NEW_LABEL: &str = r#"{"port":3000,"health":"3000/ready","before":"./new-migrate"}"#;
+const OLD_LABEL: &str = r#"{"port":80,"health":"80/old","before":"./old-migrate"}"#;
+
+#[test]
+fn an_update_uses_the_new_images_command_and_health_page() {
+    let (server, stack) = code_with_settings();
+    server
+        .labels
+        .borrow_mut()
+        .insert("2.0".to_owned(), NEW_LABEL);
+    server
+        .labels
+        .borrow_mut()
+        .insert("1.0".to_owned(), "unreadable current image");
+    update::update(&stack, &server, &mut yes(), &"2.0".parse().unwrap()).unwrap();
+    let did = server.did();
+    assert!(
+        did.contains("pull busybox:1.37") && did.contains("./new-migrate"),
+        "{did}"
+    );
+    assert!(!did.contains("./owner-migrate"), "{did}");
+    let asked = server.asked.borrow();
+    assert!(asked.iter().any(|one| one == "page 2.0 3000/ready"));
+    assert!(!asked.iter().any(|one| one.contains("/owner")));
+}
+
+#[test]
+fn a_failed_update_asks_the_returned_versions_page_without_its_before_command() {
+    let (server, stack) = code_with_settings();
+    server
+        .labels
+        .borrow_mut()
+        .extend([("1.0".to_owned(), OLD_LABEL), ("2.0".to_owned(), NEW_LABEL)]);
+    server.sick_page.set("3000/ready");
+    let error = update::update(&stack, &server, &mut yes(), &"2.0".parse().unwrap()).unwrap_err();
+    assert!(matches!(error, UpdateError::TakenBack { .. }), "{error}");
+    assert_eq!(server.written_version(), "1.0");
+    let asked = server.asked.borrow();
+    let failed = asked
+        .iter()
+        .position(|one| one == "page 2.0 3000/ready")
+        .unwrap();
+    let came_back = asked
+        .iter()
+        .position(|one| one == "page 1.0 80/old")
+        .unwrap();
+    assert!(failed < came_back);
+    assert!(!server.did().contains("./old-migrate"));
+}
+
+#[test]
+fn rollback_to_asks_the_earlier_versions_page() {
+    let (server, stack) = code_with_settings();
+    server
+        .labels
+        .borrow_mut()
+        .extend([("1.0".to_owned(), OLD_LABEL), ("2.0".to_owned(), NEW_LABEL)]);
+    update::update(&stack, &server, &mut yes(), &"2.0".parse().unwrap()).unwrap();
+    server
+        .labels
+        .borrow_mut()
+        .insert("2.0".to_owned(), "unreadable current image");
+    server.done.borrow_mut().clear();
+    server.asked.borrow_mut().clear();
+    update::rollback_to(
+        &stack,
+        &server,
+        &mut yes(),
+        &Back {
+            version: &"1.0".parse().unwrap(),
+            database: Some(Database::Keep),
+            made: None,
+            agreed: true,
+        },
+    )
+    .unwrap();
+    assert!(server
+        .asked
+        .borrow()
+        .iter()
+        .any(|one| one == "page 1.0 80/old"));
+    assert!(!server.did().contains("-migrate"));
+    server
+        .labels
+        .borrow_mut()
+        .insert("2.0".to_owned(), NEW_LABEL);
+    server.sick_page.set("3000/ready");
+    let error = update::rollback_to(
+        &stack,
+        &server,
+        &mut yes(),
+        &Back {
+            version: &"2.0".parse().unwrap(),
+            database: Some(Database::Keep),
+            made: None,
+            agreed: true,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, UpdateError::TakenBack { .. }), "{error}");
+    assert_eq!(server.written_version(), "1.0");
+}
+
+#[test]
+fn first_start_uses_code_before_and_the_owner_page_when_the_label_has_no_page() {
+    let (server, stack) = code_with_settings();
+    server.empty.set(true);
+    server.running.borrow_mut().clear();
+    server
+        .labels
+        .borrow_mut()
+        .insert("2.0".to_owned(), r#"{"before":"./new-migrate"}"#);
+    update::install(&stack, &server, &mut yes(), &"2.0".parse().unwrap()).unwrap();
+    assert!(server.did().contains("./new-migrate"));
+    assert!(!server.did().contains("./owner-migrate"));
+    assert!(server
+        .asked
+        .borrow()
+        .iter()
+        .any(|one| one == "page 2.0 80/owner"));
+}
+
+#[test]
+fn a_bad_label_refuses_an_update_and_is_unknown_in_status() {
+    let (server, stack) = code_with_settings();
+    server
+        .labels
+        .borrow_mut()
+        .insert("2.0".to_owned(), "broken label");
+    let before = server.files.borrow().clone();
+    let error = update::update(&stack, &server, &mut yes(), &"2.0".parse().unwrap()).unwrap_err();
+    assert!(matches!(error, UpdateError::CodeLabel(_)), "{error}");
+    assert_eq!(*server.files.borrow(), before);
+    assert_eq!(server.did(), "");
+    server.labels.borrow_mut().insert("1.0".to_owned(), "");
+    let seen = status::quick(&stack, &server);
+    let application = seen
+        .findings
+        .iter()
+        .find(|finding| finding.label == "application")
+        .unwrap();
+    assert_eq!(application.outcome, Outcome::Unknown);
+    assert!(!application.no_check);
+    assert!(!server
+        .asked
+        .borrow()
+        .iter()
+        .any(|one| one.starts_with("page ")));
+}
+
+#[test]
+fn inspecting_a_label_requires_our_image_and_the_files_we_made() {
+    for (image, hand_edited, read_label) in [
+        (CODE, false, true),
+        (CODE, true, false),
+        ("shop", false, false),
+    ] {
+        let (server, stack) = code_with_settings();
+        server
+            .labels
+            .borrow_mut()
+            .insert("1.0".to_owned(), OLD_LABEL);
+        let mut files = server.files.borrow_mut();
+        files.insert(
+            stack.folder.join(".env"),
+            format!("APP_VERSION=1.0\nAPP_IMAGE={image}\n"),
+        );
+        if hand_edited {
+            files.insert(
+                stack.folder.join("compose.yaml"),
+                format!("{CODE_COMPOSE}# Local change\n"),
+            );
+        }
+        drop(files);
+        let seen = status::quick(&stack, &server);
+        assert!(seen.findings.iter().any(|one| one.label == "application"));
+        let asked = server.asked.borrow();
+        assert_eq!(
+            asked.iter().any(|one| one.starts_with("label ")),
+            read_label
+        );
+        let page = if read_label { "80/old" } else { "80/owner" };
+        assert!(asked.iter().any(|one| one == &format!("page 1.0 {page}")));
+    }
 }

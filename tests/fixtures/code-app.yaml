@@ -1,0 +1,18 @@
+version: 1
+name: 'shop'
+environments:
+  production:
+    compose_file: compose.yaml
+    env_file: .env
+    version_setting: APP_VERSION
+    install: ["docker image inspect \"$(docker compose config --images app)\" > /dev/null","set -eu\nold=\"$(docker ps -q --filter \"label=com.docker.compose.project.working_dir=$PWD\" --filter label=com.docker.compose.oneoff=True)\"\nif [ -n \"$old\" ]; then docker rm -f $old; fi","docker image inspect busybox:1.37 > /dev/null 2>&1 || docker pull busybox:1.37","docker compose --progress quiet run --rm -T --no-deps --entrypoint sh app -c './owner-migrate'","docker compose up -d app"]
+    update:
+      before_migrate: ["docker image inspect \"$(docker compose config --images app)\" > /dev/null","set -eu\nold=\"$(docker ps -q --filter \"label=com.docker.compose.project.working_dir=$PWD\" --filter label=com.docker.compose.oneoff=True)\"\nif [ -n \"$old\" ]; then docker rm -f $old; fi","docker image inspect busybox:1.37 > /dev/null 2>&1 || docker pull busybox:1.37","echo 'Orcargo makes no backup of this app: it was not told where the app keeps its data (orcargo build --data). What the app keeps inside its container is gone with every new version.'"]
+      migrate: ["docker compose --progress quiet run --rm -T --no-deps --entrypoint sh app -c './owner-migrate'"]
+      after_migrate: ["docker compose up -d app"]
+    rollback:
+      automatic: true
+      start: ["set -eu\nold=\"$(docker ps -q --filter \"label=com.docker.compose.project.working_dir=$PWD\" --filter label=com.docker.compose.oneoff=True)\"\nif [ -n \"$old\" ]; then docker rm -f $old; fi","docker compose up -d app"]
+    health:
+      command: "set -eu\napp=\"$(docker compose ps -q app)\"\nif [ -z \"$app\" ]; then echo 'the app does not run'; exit 1; fi\ndocker run --rm --network \"container:$app\" --log-driver none --memory 64m --read-only --cap-drop ALL --user 65534:65534 busybox:1.37 sh -c 'wget -q -T 5 -O /dev/null --header \"Host: localhost:80\" \"http://$(hostname -i | cut -d \" \" -f 1):80/owner\"'"
+    # Made by Orcargo from: {"before":"./owner-migrate","health":"80/owner"}

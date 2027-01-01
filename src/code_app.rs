@@ -12,6 +12,8 @@ use thiserror::Error;
 
 use crate::apps::Draft;
 use crate::catalogue::{restore_of_update, BACKUP};
+use crate::code_file::Runtime;
+use crate::config::UpdateConfig;
 use crate::machine::Machine;
 use crate::probe::message_of;
 use crate::settings::Settings;
@@ -19,7 +21,8 @@ use crate::version::Version;
 
 /// The settings of the app's env file with the name of its image and the version that runs.
 pub(crate) const NAME: &str = "APP_IMAGE";
-const VERSION: &str = "APP_VERSION";
+/// The setting that names the version of an app built from code.
+pub(crate) const VERSION: &str = "APP_VERSION";
 const START: &str = "docker compose up -d app";
 /// Shown in every update, before anything changes.
 const NO_BACKUP: &str = "echo 'Orcargo makes no backup of this app: it was not told where the app keeps its data (orcargo build --data). What the app keeps inside its container is gone with every new version.'";
@@ -177,6 +180,11 @@ impl From<Before> for String {
 }
 
 impl Before {
+    /// The validated shell command.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// Runs it with the shell of the new image, beside the app and with its data and variables.
     fn line(&self) -> String {
         format!(
@@ -210,9 +218,19 @@ impl From<HealthPage> for String {
 }
 
 impl HealthPage {
+    /// The port that serves this page.
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The path with its first slash.
+    pub(crate) fn path(&self) -> String {
+        format!("/{}", self.path)
+    }
+
     /// Asks for the page from inside the network of the app's container, on the address that the gateway uses too,
     /// so an app that listens for itself only is found. The image of the app needs no program for this.
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let Self { port, path } = self;
         format!(
             "set -eu\napp=\"$(docker compose ps -q app)\"\nif [ -z \"$app\" ]; then echo 'the app does not run'; exit 1; fi\n\
@@ -220,6 +238,12 @@ impl HealthPage {
              sh -c 'wget -q -T 5 -O /dev/null --header \"Host: localhost:{port}\" \"http://$(hostname -i | cut -d \" \" -f 1):{port}/{path}\"'"
         )
     }
+}
+
+/// Steps for an install or update of an app from code.
+pub(crate) struct Steps {
+    pub(crate) install: Vec<String>,
+    pub(crate) update: UpdateConfig,
 }
 
 /// What the owner of an app from code said about it. Each answer can be missing.
@@ -263,19 +287,41 @@ impl Entries {
         )
     }
 
-    /// What stands in the settings file after the names of the files.
-    pub(crate) fn settings(&self) -> String {
-        let before: Vec<String> = self.before.iter().map(Before::line).collect();
+    /// Steps for the version being started, with each answer from code taking precedence.
+    pub(crate) fn steps(&self, code: &Runtime) -> Steps {
+        let before: Vec<String> = code
+            .before
+            .as_ref()
+            .or(self.before.as_ref())
+            .into_iter()
+            .map(Before::line)
+            .collect();
         let backup = if self.data.is_some() {
             BACKUP
         } else {
             NO_BACKUP
         };
         let mut first = vec![THERE.to_owned(), LEFTOVERS.to_owned()];
-        first.extend(self.health.iter().map(|_| ASKER.to_owned()));
-        let mut update = first.clone();
-        update.push(backup.to_owned());
-        let install = [first, before.clone(), vec![START.to_owned()]].concat();
+        if code.health.is_some() || self.health.is_some() {
+            first.push(ASKER.to_owned());
+        }
+        let mut before_migrate = first.clone();
+        before_migrate.push(backup.to_owned());
+        let after_migrate = vec![START.to_owned()];
+        let install = [first, before.clone(), after_migrate.clone()].concat();
+        Steps {
+            install,
+            update: UpdateConfig {
+                before_migrate,
+                migrate: before,
+                after_migrate,
+            },
+        }
+    }
+
+    /// What stands in the settings file after the names of the files.
+    pub(crate) fn settings(&self) -> String {
+        let steps = self.steps(&Runtime::default());
         let restore = self.data.as_ref().map_or_else(String::new, |_| {
             format!(
                 "      restore_database: {}\n    backup:\n      command: {}\n      last_backup_command: cat backups/latest\n      max_age: 7d\n",
@@ -296,10 +342,10 @@ impl Entries {
         };
         format!(
             "    version_setting: {VERSION}\n    install: {}\n    update:\n      before_migrate: {}\n      migrate: {}\n      after_migrate: {}\n    rollback:\n      automatic: true\n      start: {}\n{restore}{health}{answers}",
-            serde_json::json!(install),
-            serde_json::json!(update),
-            serde_json::json!(before),
-            serde_json::json!([START]),
+            serde_json::json!(steps.install),
+            serde_json::json!(steps.update.before_migrate),
+            serde_json::json!(steps.update.migrate),
+            serde_json::json!(steps.update.after_migrate),
             serde_json::json!([LEFTOVERS, START]),
         )
     }
@@ -462,6 +508,49 @@ mod tests {
         let own = format!("{head}    confirm: false\n{}", all[1].settings());
         let new = all[0].put_into(&own, &all[1]).unwrap();
         assert!(new.contains("    confirm: false\n"));
+    }
+
+    #[test]
+    fn generated_files_match_the_previous_format_byte_for_byte() {
+        let old = include_str!("../tests/fixtures/code-app.yaml");
+        let start = old.find("    version_setting:").unwrap();
+        let entries = Entries {
+            data: None,
+            before: Some("./owner-migrate".to_owned().try_into().unwrap()),
+            health: Some("80/owner".to_owned().try_into().unwrap()),
+        };
+        let draft = entries.draft("orcargo-code/abc", &"3".parse().unwrap());
+        assert_eq!(draft.settings.as_bytes(), &old.as_bytes()[start..]);
+        assert_eq!(draft.compose.as_bytes(), b"services:\n  app:\n    image: \"${APP_IMAGE:?}:${APP_VERSION:?}\"\n    pull_policy: never\n    restart: unless-stopped\n    env_file: .env\n");
+        assert_eq!(
+            draft.env.as_bytes(),
+            b"APP_IMAGE=orcargo-code/abc\nAPP_VERSION=3\n"
+        );
+        assert_eq!(Entries::read(&draft.compose, old).unwrap(), entries);
+    }
+
+    #[test]
+    fn code_answers_override_owner_answers_independently() {
+        let owner = entries("/data", "./owner-migrate", "80/owner");
+        let only_before = Runtime::from_label(r#"{"before":"./code-migrate"}"#).unwrap();
+        let steps = owner.steps(&only_before);
+        assert_eq!(
+            steps.update.migrate,
+            [only_before.before.as_ref().unwrap().line()]
+        );
+        assert!(steps.install.iter().any(|step| step == ASKER));
+        let only_health = Runtime::from_label(r#"{"port":3000,"health":"3000/ready"}"#).unwrap();
+        let steps = owner.steps(&only_health);
+        assert_eq!(
+            steps.update.migrate,
+            [owner.before.as_ref().unwrap().line()]
+        );
+        assert!(Entries::default()
+            .steps(&only_health)
+            .update
+            .before_migrate
+            .iter()
+            .any(|step| step == ASKER));
     }
 
     #[test]

@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{backup, version, Change, History, Kind, Machine, Person, Stack, UpdateError};
-use crate::code_app::{DataFolder, Entries, EntryError};
+use crate::code_app::{DataFolder, Entries, EntryError, VERSION};
+use crate::code_file::{self, Runtime};
 use crate::compose::Container;
 use crate::history::{self, Attempt};
 use crate::probe::{self, message_of};
@@ -337,6 +338,58 @@ pub fn entries(stack: &Stack, machine: &dyn Machine) -> Result<Entries, UpdateEr
     }
     let files = Files::read(stack, machine)?;
     Ok(Entries::read(&files.compose, &files.settings)?)
+}
+
+/// Reads the image label of the requested version, or the one the env file names now.
+pub(crate) fn code_for_version(
+    stack: &Stack,
+    machine: &dyn Machine,
+    wanted: Option<&version::Version>,
+) -> Result<Option<(Entries, Runtime)>, UpdateError> {
+    if stack.settings.version_setting.as_deref() != Some(VERSION) {
+        return Ok(None);
+    }
+    let settings = probe::settings(stack, machine).map_err(UpdateError::Settings)?;
+    let Some(image) = crate::build::image_of(&settings) else {
+        return Ok(None);
+    };
+    let Ok(owner) = entries(stack, machine) else {
+        return Ok(None);
+    };
+    let current;
+    let version = if let Some(wanted) = wanted {
+        wanted
+    } else {
+        current = version::current(&settings, VERSION)?;
+        &current
+    };
+    let tag = format!("{image}:{version}");
+    // An absent label prints nothing, whereas an empty label prints a JSON string.
+    let format = [
+        "{{range $key, $value := .Config.Labels}}{{if eq $key \"",
+        code_file::LABEL,
+        "\"}}{{json $value}}{{end}}{{end}}",
+    ]
+    .concat();
+    let unreadable = || UpdateError::CodeLabel(version.clone());
+    let said = machine
+        .run(
+            "docker",
+            &["image", "inspect", "--format", &format, &tag],
+            QUICK,
+        )
+        .map_err(|_| unreadable())?;
+    if !said.success {
+        return Err(unreadable());
+    }
+    let label = said.stdout.trim();
+    let runtime = if label.is_empty() {
+        Runtime::default()
+    } else {
+        let value: String = serde_json::from_str(label).map_err(|_| unreadable())?;
+        Runtime::from_label(&value).ok_or_else(unreadable)?
+    };
+    Ok(Some((owner, runtime)))
 }
 
 /// The answers that a move of the data was bringing when it was cut off.

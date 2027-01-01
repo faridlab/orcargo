@@ -183,7 +183,7 @@ impl Places<'_> {
 
 /// The folder itself, or the only one in it.
 fn code_in(folder: &Path) -> PathBuf {
-    if folder.join(DOCKERFILE).is_file() {
+    if folder.join(DOCKERFILE).is_file() || folder.join(crate::code_file::FILE).exists() {
         return folder.to_owned();
     }
     let mut folders = std::fs::read_dir(folder)

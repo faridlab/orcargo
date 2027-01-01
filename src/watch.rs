@@ -576,7 +576,9 @@ impl<'a> Watcher<'a> {
         let names = gateway::running(self.stack, self.machine, self.data.as_deref());
         let mut looks = BTreeMap::new();
         for finding in seen.findings.iter().chain(&slow).chain(&names) {
-            if self.is_off(&finding.label, read.as_ref()) {
+            // Status already knows if the running version supplied a health page.
+            let app_off = finding.no_check && finding.label == "application";
+            if app_off || self.is_off(&finding.label, read.as_ref()) {
                 continue;
             }
             looks.insert(finding.label.clone(), look_of(finding));
@@ -601,7 +603,6 @@ impl<'a> Watcher<'a> {
         let health = &self.stack.settings.health;
         match label {
             "backup" => self.stack.settings.backup.is_none(),
-            "application" => health.url.is_none() && health.command.is_none(),
             "certificate" => {
                 let https = |address: &str| address.starts_with("https://");
                 match &health.certificate {

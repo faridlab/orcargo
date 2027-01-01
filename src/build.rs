@@ -13,6 +13,7 @@ use thiserror::Error;
 use crate::apps::{self, Name};
 use crate::asker::Asker;
 use crate::code_app::{Entries, NAME};
+use crate::code_file::{self, CodeFile, Start};
 use crate::config::Stack;
 use crate::git::{self, GitError};
 use crate::history::{self, Attempt, History};
@@ -57,7 +58,10 @@ const BUILD: &str = r#"( trap 'kill "$sleep" 2>/dev/null; exit' TERM; sleep "$OR
 clock=$!
 trap 'kill "$clock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM HUP
-docker buildx build --builder "$ORCARGO_BUILDER" --load --provenance=false --progress=plain --tag "$ORCARGO_BUILD_IMAGE" "$ORCARGO_BUILD_SOURCE""#;
+set -- --label "$ORCARGO_BUILD_LABEL"
+if [ -n "$ORCARGO_BUILD_FILE" ]; then set -- "$@" --file "$ORCARGO_BUILD_FILE"; fi
+if [ -n "$ORCARGO_BUILD_TARGET" ]; then set -- "$@" --target "$ORCARGO_BUILD_TARGET"; fi
+docker buildx build --builder "$ORCARGO_BUILDER" --load --provenance=false --progress=plain --tag "$ORCARGO_BUILD_IMAGE" "$@" "$ORCARGO_BUILD_SOURCE""#;
 
 /// Why there is no new image.
 #[derive(Debug, Error)]
@@ -69,7 +73,7 @@ pub enum BuildError {
     #[error(transparent)]
     Source(#[from] SourceError),
     /// The code that arrived cannot be built.
-    #[error("the code has no Dockerfile at its top, or its `.gitignore` names it; Orcargo builds an app with that")]
+    #[error("the code has no Dockerfile in the copy; keep a top-level Dockerfile or set `build.dockerfile` in `orcargo.app.yaml`, and check `.gitignore`")]
     NoDockerfile,
     /// The zip file cannot be used.
     #[error(transparent)]
@@ -118,6 +122,9 @@ pub enum BuildError {
     /// The Dockerfile did not work.
     #[error("the build failed; what is above says at which step")]
     Failed,
+    /// The image's start or the cleanup could not be finished.
+    #[error("cannot set the start of the image: {0}")]
+    Start(String),
 }
 
 /// A name for the images of a new app, which no other app has.
@@ -270,9 +277,9 @@ impl Code<'_> {
         version: &Version,
         to: &Path,
         person: &mut dyn Person,
-    ) -> Result<source::Taken, BuildError> {
+    ) -> Result<(source::Taken, Option<CodeFile>), BuildError> {
         match self {
-            Self::Folder(from) => Ok(source::copy(from, to, Above::InRepository)?),
+            Self::Folder(from) => Ok(source::copy_with_settings(from, to, Above::InRepository)?),
             Self::Git(from) => {
                 let zip = zip_file(stack, version);
                 let fetched = from.fetch(stack, machine, &zip, &mut |line| person.show(line));
@@ -286,7 +293,7 @@ impl Code<'_> {
                 let zip = Sent(zip_file(stack, version));
                 let apart = Work::new(history::folder(stack).join(format!("{WORK}{version}-zip")))?;
                 let code = unzip::open(&zip.0, &apart.0)?;
-                source::copy(&code, to, Above::Never).map_err(|error| match error {
+                source::copy_with_settings(&code, to, Above::Never).map_err(|error| match error {
                     // The folder that it names is gone by then, and nobody else knows it.
                     SourceError::NoDockerfile(_) => BuildError::NoDockerfile,
                     error => error.into(),
@@ -473,7 +480,7 @@ pub fn run(
     let folder = history::folder(stack);
     let work = Work::new(folder.join(format!("{WORK}{version}")))?;
     person.changes();
-    let taken = code.copy(stack, machine, version, &work.0, person)?;
+    let (taken, settings) = code.copy(stack, machine, version, &work.0, person)?;
     person.show(&format!(
         "Building version {version}. Files that go along: {}, {}.",
         taken.files,
@@ -485,14 +492,15 @@ pub fn run(
             taken.left_out.join(", ")
         ));
     }
+    if let Some(summary) = settings.as_ref().and_then(CodeFile::summary) {
+        person.show(&summary);
+    }
     let _turn = turn(machine, data, &folder.join(NEXT), version, person)?;
     tidy(&folder, version);
     let memory = memory(machine, wanted)?;
     prepare(machine, memory)?;
-    let result = build(machine, &work.0, &image, memory, person);
-    // Nothing privileged stays up between two builds. It starts again by itself, also when this did not work.
-    drop(machine.run("docker", &["buildx", "stop", BUILDER], QUICK));
-    result?;
+    let settings = settings.unwrap_or_default();
+    build_image(machine, &work.0, &image, memory, &settings, person)?;
     // Files that somebody changed by hand are theirs to get right.
     let data = update::entries(stack, machine)
         .ok()
@@ -501,11 +509,225 @@ pub fn run(
         .map_err(|why| BuildError::Data(version.clone(), why))
 }
 
+fn build_image(
+    machine: &dyn Machine,
+    source: &Path,
+    image: &str,
+    memory: Bytes,
+    settings: &CodeFile,
+    person: &mut dyn Person,
+) -> Result<(), BuildError> {
+    // A concurrent update must never be able to start the image with its original command.
+    let staging = match &settings.runtime.start {
+        Some(_) => {
+            let (name, version) = image.rsplit_once(':').ok_or(BuildError::Failed)?;
+            Some(format!("{name}-start:{version}"))
+        }
+        None => None,
+    };
+    let result = build(
+        machine,
+        source,
+        staging.as_deref().unwrap_or(image),
+        memory,
+        settings,
+        person,
+    );
+    // Ending the client alone can leave the builder running.
+    drop(machine.run("docker", &["buildx", "stop", BUILDER], QUICK));
+    let (Some(staging), Some(start)) = (staging, &settings.runtime.start) else {
+        return result;
+    };
+    if let Err(error) = result {
+        // The failed build may not have loaded an image.
+        if docker(
+            machine,
+            "remove the temporary tag",
+            &["image", "rm", "--no-prune", &staging],
+        )
+        .is_err()
+        {
+            person.show(
+                "The build could not remove its temporary image tag, or no image was loaded.",
+            );
+        }
+        return Err(error);
+    }
+    finish_start(machine, &staging, image, start, person)
+}
+
+fn finish_start(
+    machine: &dyn Machine,
+    staging: &str,
+    image: &str,
+    start: &Start,
+    person: &mut dyn Person,
+) -> Result<(), BuildError> {
+    let mut published = false;
+    let result = (|| {
+        if person.stopped() {
+            return Err(BuildError::Stopped);
+        }
+        set_start(machine, staging, start)?;
+        if person.stopped() {
+            return Err(BuildError::Stopped);
+        }
+        // A lost reply can still mean that Docker made the tag.
+        published = true;
+        docker(
+            machine,
+            "publish the image",
+            &["image", "tag", staging, image],
+        )?;
+        Ok(())
+    })();
+    let cleaned = docker(
+        machine,
+        "remove the temporary tag",
+        &["image", "rm", "--no-prune", staging],
+    );
+    let result = joined(result, cleaned);
+    let result = if result.is_ok() && person.stopped() {
+        Err(BuildError::Stopped)
+    } else {
+        result
+    };
+    if result.is_err() && published {
+        return joined(
+            result,
+            docker(
+                machine,
+                "remove the version tag",
+                &["image", "rm", "--no-prune", image],
+            ),
+        );
+    }
+    result
+}
+
+fn set_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), BuildError> {
+    let original = docker(
+        machine,
+        "read the original image ID",
+        &["image", "inspect", "--format", "{{.Id}}", image],
+    )?;
+    let original = original.trim();
+    if !original
+        .strip_prefix("sha256:")
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(BuildError::Start(
+            "Docker did not give an image ID".to_owned(),
+        ));
+    }
+    let id = crate::secret::random::<8>()
+        .map_err(|_| BuildError::Start("cannot name the temporary container".to_owned()))?;
+    let name = format!("orcargo-start-{}", data_encoding::HEXLOWER.encode(&id));
+    let made = docker(
+        machine,
+        "create the temporary container",
+        &[
+            "create",
+            "--pull=never",
+            "--name",
+            &name,
+            // Docker keeps the entrypoint of the container when the commit gives an empty one.
+            "--entrypoint",
+            "",
+            image,
+            "true",
+        ],
+    );
+    let changed = made.and_then(|_| {
+        docker(
+            machine,
+            "commit the start command",
+            &["commit", "--change", &start.cmd(), &name, image],
+        )
+        .map(drop)
+    });
+    // Even a lost reply may have left the named container or changed the tag.
+    let removed = docker(
+        machine,
+        "remove the temporary container",
+        &["rm", "-v", &name],
+    );
+    remove_untagged(machine, original);
+    joined(changed, removed)?;
+    verify_start(machine, image, start)
+}
+
+fn verify_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), BuildError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Config {
+        entrypoint: Option<Vec<String>>,
+        cmd: Vec<String>,
+    }
+    let saved = docker(
+        machine,
+        "read the new start command",
+        &["image", "inspect", "--format", "{{json .Config}}", image],
+    )?;
+    let config = serde_json::from_str::<Config>(&saved).map_err(|_| {
+        BuildError::Start("Docker did not give the new image configuration".to_owned())
+    })?;
+    if config
+        .entrypoint
+        .is_none_or(|entrypoint| entrypoint.is_empty())
+        && config.cmd.iter().map(String::as_str).eq(start.args())
+    {
+        Ok(())
+    } else {
+        Err(BuildError::Start(
+            "Docker did not keep the exact start command".to_owned(),
+        ))
+    }
+}
+
+fn remove_untagged(machine: &dyn Machine, id: &str) {
+    let Ok(tags) = docker(
+        machine,
+        "read the original image tags",
+        &["image", "inspect", "--format", "{{json .RepoTags}}", id],
+    ) else {
+        return;
+    };
+    // Docker can remove the last tag when asked to remove an image by ID.
+    if serde_json::from_str::<Option<Vec<String>>>(&tags)
+        .is_ok_and(|tags| tags.is_none_or(|tags| tags.is_empty()))
+    {
+        // The classic image store keeps the original while its child is here.
+        drop(machine.run("docker", &["image", "rm", "--no-prune", id], QUICK));
+    }
+}
+
+fn joined<T, U>(
+    result: Result<T, BuildError>,
+    cleaned: Result<U, BuildError>,
+) -> Result<T, BuildError> {
+    match (result, cleaned) {
+        (Ok(value), Ok(_)) => Ok(value),
+        (Err(error), Ok(_)) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(cleanup)) => Err(BuildError::Start(format!("{error}; {cleanup}"))),
+    }
+}
+
+fn docker(machine: &dyn Machine, action: &str, args: &[&str]) -> Result<String, BuildError> {
+    let output = machine.run("docker", args, QUICK)?;
+    if !output.success {
+        // Docker can repeat the command or the image configuration in its error.
+        return Err(BuildError::Start(format!("Docker could not {action}")));
+    }
+    Ok(output.stdout)
+}
+
 fn build(
     machine: &dyn Machine,
     source: &Path,
     image: &str,
     memory: Bytes,
+    settings: &CodeFile,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
     person.show(&format!(
@@ -513,12 +735,31 @@ fn build(
         LIMIT.as_secs() / 60
     ));
     let seconds = LIMIT.as_secs().to_string();
+    let source = source.canonicalize().map_err(|error| BuildError::File {
+        path: source.to_owned(),
+        source: error,
+    })?;
+    let dockerfile = settings
+        .dockerfile
+        .as_ref()
+        .map(|file| source.join(file.as_str()));
+    let dockerfile = dockerfile
+        .as_deref()
+        .map_or_else(|| "".into(), Path::to_string_lossy);
     let source = source.to_string_lossy();
+    let label = format!(
+        "{}={}",
+        code_file::LABEL,
+        serde_json::json!(settings.runtime)
+    );
     let variables = [
         ("ORCARGO_BUILDER", BUILDER),
         ("ORCARGO_BUILD_IMAGE", image),
         ("ORCARGO_BUILD_SOURCE", &*source),
         ("ORCARGO_BUILD_SECONDS", &seconds),
+        ("ORCARGO_BUILD_LABEL", &label),
+        ("ORCARGO_BUILD_FILE", &*dockerfile),
+        ("ORCARGO_BUILD_TARGET", settings.target()),
     ];
     let (mut late, mut killed) = (false, false);
     let good = machine.step(BUILD, &variables, &mut |line| {
@@ -581,6 +822,11 @@ mod tests {
         /// The output of the build, and whether it works.
         build: (&'static [&'static str], bool),
         ran: RefCell<Vec<String>>,
+        args: RefCell<Vec<Vec<String>>>,
+        variables: RefCell<Vec<(String, String)>>,
+        fail: Option<&'static str>,
+        saved_start: Option<&'static str>,
+        keep_parent: bool,
     }
 
     impl Pretend {
@@ -590,6 +836,11 @@ mod tests {
                 builder: None,
                 build: (&[], true),
                 ran: RefCell::default(),
+                args: RefCell::default(),
+                variables: RefCell::default(),
+                fail: None,
+                saved_start: None,
+                keep_parent: false,
             }
         }
     }
@@ -599,7 +850,30 @@ mod tests {
             self.ran
                 .borrow_mut()
                 .push(format!("{program} {}", args.join(" ")));
+            self.args
+                .borrow_mut()
+                .push(args.iter().map(|arg| (*arg).to_owned()).collect());
             let (success, stdout) = match args {
+                [verb, ..] if Some(*verb) == self.fail => (false, String::new()),
+                ["image", "rm", "--no-prune", id] if self.keep_parent && *id == image_id().as_str() => {
+                    return Ok(Output {
+                        success: false,
+                        stderr: "image has dependent child images".to_owned(),
+                        ..Output::default()
+                    });
+                }
+                ["image", "inspect", "--format", "{{.Id}}", ..] => (true, image_id()),
+                ["image", "inspect", "--format", "{{json .RepoTags}}", ..] => {
+                    let tags = if self.fail == Some("commit") {
+                        r#"["orcargo-code/abc-start:2"]"#
+                    } else {
+                        "[]"
+                    };
+                    (true, tags.to_owned())
+                }
+                ["image", "inspect", "--format", "{{json .Config}}", ..] => (true,
+                    serde_json::json!({"Entrypoint": [], "Cmd": ["sh", "-c", self.saved_start.unwrap()]}).to_string()
+                ),
                 ["info", ..] => (true, "8000000000\n".to_owned()),
                 ["buildx", "inspect", ..] => (
                     self.builder.is_some(),
@@ -620,6 +894,11 @@ mod tests {
             show: &mut dyn FnMut(&str),
         ) -> Result<bool, RunError> {
             assert_eq!(line, BUILD);
+            self.variables.borrow_mut().extend(
+                variables
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+            );
             let image = variables
                 .iter()
                 .find(|(name, _)| *name == "ORCARGO_BUILD_IMAGE");
@@ -672,6 +951,172 @@ mod tests {
         ) -> std::io::Result<Option<crate::machine::Held>> {
             self.files.hold(path, wait.min(Duration::from_millis(10)))
         }
+    }
+
+    fn image_id() -> String {
+        format!("sha256:{}", "a".repeat(64))
+    }
+
+    #[test]
+    fn the_build_passes_one_label_and_uses_the_chosen_file_and_stage() {
+        let folder = Folder::new("code-settings");
+        let machine = Pretend::new(&folder.0);
+        folder.run(&machine, &mut listener()).unwrap();
+        let variable = |name: &str| {
+            machine
+                .variables
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let label = |json: &str| format!("{}={json}", code_file::LABEL);
+        assert_eq!(variable("ORCARGO_BUILD_LABEL"), label("{}"));
+        assert_eq!(variable("ORCARGO_BUILD_FILE"), "");
+        assert_eq!(variable("ORCARGO_BUILD_TARGET"), "");
+
+        std::fs::rename(
+            folder.0.join("code/Dockerfile"),
+            folder.0.join("code/Webfile"),
+        )
+        .unwrap();
+        std::fs::write(folder.0.join("code").join(code_file::FILE),
+            "version: 1\nbuild: {dockerfile: Webfile, target: web}\nbefore: ./migrate\nport: 3000\nhealth: /ready",
+        ).unwrap();
+        let mut person = listener();
+        folder.run(&machine, &mut person).unwrap();
+        assert_eq!(
+            variable("ORCARGO_BUILD_LABEL"),
+            label(r#"{"before":"./migrate","health":"3000/ready","port":3000}"#)
+        );
+        assert!(variable("ORCARGO_BUILD_FILE").ends_with("/build-2/Webfile"));
+        assert_eq!(variable("ORCARGO_BUILD_TARGET"), "web");
+        assert!(person
+            .said
+            .iter()
+            .any(|line| line.contains("port 3000, health page /ready, command before a start")));
+        let script =
+            format!("docker() {{ printf '%s\\000' \"$@\"; }}\nORCARGO_BUILD_SECONDS=1\n{BUILD}");
+        let output = crate::machine::program("sh")
+            .args(["-c", &script])
+            .envs(
+                machine
+                    .variables
+                    .borrow()
+                    .iter()
+                    .map(|(key, value)| (key, value)),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let args: Vec<_> = stdout.split_terminator('\0').collect();
+        assert_eq!(args.iter().filter(|arg| **arg == "--label").count(), 1);
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--label", &variable("ORCARGO_BUILD_LABEL")]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--file", &variable("ORCARGO_BUILD_FILE")]));
+        assert!(args.windows(2).any(|pair| pair == ["--target", "web"]));
+    }
+
+    #[test]
+    fn start_commits_exact_arguments_and_cleans_up_after_a_failure() {
+        const START: &str = r#"printf '%s' "$HOME" '\name'; exec ./server "a'b" '\${x}'"#;
+        const CMD: &str =
+            r#"CMD ["sh","-c","printf '%s' \"$HOME\" '\\name'; exec ./server \"a'b\" '\\${x}'"]"#;
+        let folder = Folder::new("start");
+        std::fs::write(
+            folder.0.join("code").join(code_file::FILE),
+            format!("version: 1\nstart: {}", serde_json::json!(START)),
+        )
+        .unwrap();
+        for (failure, kept, keep_parent) in [
+            (None, START, false),
+            (Some("commit"), START, false),
+            (None, "wrong start", false),
+            (None, START, true),
+        ] {
+            let machine = Pretend {
+                fail: failure,
+                saved_start: Some(kept),
+                keep_parent,
+                ..Pretend::new(&folder.0)
+            };
+            let success = folder.run(&machine, &mut listener()).is_ok();
+            assert_eq!(success, failure.is_none() && kept == START);
+            let calls = machine.args.borrow();
+            let has = |wanted: &[&str]| {
+                calls
+                    .iter()
+                    .any(|args| args.iter().map(String::as_str).eq(wanted.iter().copied()))
+            };
+            let create = calls
+                .iter()
+                .find(|args| args.first().is_some_and(|arg| arg == "create"))
+                .unwrap();
+            let [_, _, _, name, _, entrypoint, staging, harmless] = create.as_slice() else {
+                panic!("{create:?}")
+            };
+            assert_eq!((entrypoint.as_str(), harmless.as_str()), ("", "true"));
+            assert_eq!(staging, "orcargo-code/abc-start:2");
+            assert!(has(&["commit", "--change", CMD, name, staging]));
+            assert!(has(&["rm", "-v", name]));
+            assert_eq!(
+                has(&["image", "rm", "--no-prune", &image_id()]),
+                failure.is_none()
+            );
+            assert!(has(&["image", "rm", "--no-prune", staging]));
+            assert_eq!(
+                has(&["image", "tag", staging, "orcargo-code/abc:2"]),
+                success
+            );
+        }
+    }
+
+    #[test]
+    fn a_version_only_file_has_no_summary() {
+        let folder = Folder::new("version-only");
+        let machine = Pretend::new(&folder.0);
+        let mut person = listener();
+        std::fs::write(folder.0.join("code").join(code_file::FILE), "version: 1").unwrap();
+        folder.run(&machine, &mut person).unwrap();
+        assert!(!person
+            .said
+            .iter()
+            .any(|line| line.starts_with("From orcargo.app.yaml:")));
+    }
+
+    #[test]
+    fn a_stopped_start_override_removes_the_temporary_tag() {
+        let folder = Folder::new("stopped-start");
+        let machine = Pretend::new(&folder.0);
+        std::fs::write(
+            folder.0.join("code").join(code_file::FILE),
+            "version: 1\nstart: exec ./server",
+        )
+        .unwrap();
+        let file = code_file::read(&folder.0.join("code")).unwrap().unwrap();
+        let mut person = listener();
+        person.stops = true;
+        assert!(matches!(
+            finish_start(
+                &machine,
+                "orcargo-code/abc-start:2",
+                "orcargo-code/abc:2",
+                &file.runtime.start.unwrap(),
+                &mut person
+            ),
+            Err(BuildError::Stopped)
+        ));
+        assert_eq!(
+            &*machine.ran.borrow(),
+            &["docker image rm --no-prune orcargo-code/abc-start:2"]
+        );
     }
 
     /// A folder with an app and its code.

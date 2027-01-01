@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use ignore::WalkBuilder;
 use thiserror::Error;
 
+use crate::code_file::{self, CodeFile};
 use crate::units::Bytes;
+
+pub use crate::code_file::FileError as CodeFileError;
 
 /// The most that is copied. More is nearly always something that `.gitignore` should name.
 pub(crate) const MOST: Bytes = Bytes(1_000_000_000);
-/// What every build needs.
+/// The usual Dockerfile at the top of the code.
 pub(crate) const DOCKERFILE: &str = "Dockerfile";
 
 /// Why the folder cannot be built.
@@ -24,9 +27,12 @@ pub enum SourceError {
     NoFolder(PathBuf),
     /// Nothing says how to build it.
     #[error(
-        "{0} has no Dockerfile, or `.gitignore` names it; Orcargo builds an app with the Dockerfile of its folder"
+        "{0} has no Dockerfile in the copied code; keep a top-level Dockerfile or set `build.dockerfile` in `orcargo.app.yaml`, and check `.gitignore`"
     )]
     NoDockerfile(PathBuf),
+    /// The code settings could not be used.
+    #[error(transparent)]
+    CodeSettings(#[from] CodeFileError),
     /// The copy would hold itself.
     #[error("{0} holds the data folder of the panel; give the folder of the app alone")]
     HoldsPanel(PathBuf),
@@ -67,15 +73,12 @@ fn is_env(name: &str) -> bool {
 /// Whether the folder can be built at all, before anything is made for it.
 ///
 /// # Errors
-/// When it is no folder, or has no Dockerfile.
+/// When it is no folder, its settings are invalid, or it has no Dockerfile.
 pub fn check(from: &Path) -> Result<(), SourceError> {
     if !from.is_dir() {
         return Err(SourceError::NoFolder(from.to_owned()));
     }
-    if !from.join(DOCKERFILE).is_file() {
-        return Err(SourceError::NoDockerfile(from.to_owned()));
-    }
-    Ok(())
+    settings_in(from).map(drop)
 }
 
 /// Whether the rules of `.gitignore` in the folders above count too.
@@ -92,6 +95,15 @@ pub enum Above {
 /// # Errors
 /// Why it cannot be built, or not be copied. What was copied until then stays.
 pub fn copy(from: &Path, to: &Path, above: Above) -> Result<Taken, SourceError> {
+    copy_with_settings(from, to, above).map(|(taken, _)| taken)
+}
+
+/// Copies the code and validates its settings in the copy.
+pub(crate) fn copy_with_settings(
+    from: &Path,
+    to: &Path,
+    above: Above,
+) -> Result<(Taken, Option<CodeFile>), SourceError> {
     let from = from
         .canonicalize()
         .ok()
@@ -137,11 +149,28 @@ pub fn copy(from: &Path, to: &Path, above: Above) -> Result<Taken, SourceError> 
         }
     }
     taken.left_out.sort();
-    if to.join(DOCKERFILE).is_file() {
-        Ok(taken)
-    } else {
-        Err(SourceError::NoDockerfile(from))
+    let settings = settings_in(to).map_err(|error| match error {
+        SourceError::NoDockerfile(_) => SourceError::NoDockerfile(from),
+        error => error,
+    })?;
+    Ok((taken, settings))
+}
+
+fn settings_in(code: &Path) -> Result<Option<CodeFile>, SourceError> {
+    let settings = code_file::read(code)?;
+    if let Some(file) = settings.as_ref().and_then(|file| file.dockerfile.as_ref()) {
+        let root = code.canonicalize().map_err(at(code))?;
+        let kept = root
+            .join(file.as_str())
+            .canonicalize()
+            .is_ok_and(|path| path.starts_with(&root) && path.is_file());
+        if !kept {
+            return Err(CodeFileError::MissingDockerfile.into());
+        }
+    } else if !code.join(DOCKERFILE).is_file() {
+        return Err(SourceError::NoDockerfile(code.to_owned()));
     }
+    Ok(settings)
 }
 
 fn make_folder(path: &Path) -> Result<(), SourceError> {
@@ -318,7 +347,94 @@ mod tests {
     }
 
     #[test]
+    fn the_named_dockerfile_is_checked_in_the_copy() {
+        let settings = "version: 1\nbuild: {dockerfile: docker/Webfile}";
+        let folder = Folder::new(
+            "chosen",
+            &[(code_file::FILE, settings), ("docker/Webfile", "x")],
+        );
+        check(&folder.app()).unwrap();
+        assert_eq!(folder.copy().unwrap().files, 2);
+        let ignored = Folder::new(
+            "ignored-dockerfile",
+            &[
+                (code_file::FILE, settings),
+                ("docker/Webfile", "x"),
+                (".gitignore", "docker/Webfile"),
+            ],
+        );
+        let error = ignored.copy().unwrap_err().to_string();
+        assert!(error.contains("build.dockerfile") && error.contains(".gitignore"));
+
+        let missing = Folder::new("missing-dockerfile", &[(code_file::FILE, settings)]);
+        assert!(matches!(
+            check(&missing.app()),
+            Err(SourceError::CodeSettings(CodeFileError::MissingDockerfile))
+        ));
+        let linked = Folder::new(
+            "linked-dockerfile",
+            &[(code_file::FILE, settings), ("docker/Realfile", "x")],
+        );
+        std::os::unix::fs::symlink("Realfile", linked.app().join("docker/Webfile")).unwrap();
+        linked.copy().unwrap();
+        let outside = Folder::new(
+            "outside-dockerfile",
+            &[(code_file::FILE, settings), ("docker/.keep", "x")],
+        );
+        let outside_file = outside.0.join("outside");
+        std::fs::write(&outside_file, "x").unwrap();
+        std::os::unix::fs::symlink(outside_file, outside.app().join("docker/Webfile")).unwrap();
+        assert!(matches!(
+            outside.copy(),
+            Err(SourceError::CodeSettings(CodeFileError::MissingDockerfile))
+        ));
+    }
+
+    #[test]
+    fn the_code_file_is_a_small_regular_file_at_the_top() {
+        let folder = Folder::new(
+            "linked-settings",
+            &[("Dockerfile", "x"), ("answers", "version: 1")],
+        );
+        std::os::unix::fs::symlink("answers", folder.app().join(code_file::FILE)).unwrap();
+        assert!(matches!(
+            folder.copy(),
+            Err(SourceError::CodeSettings(CodeFileError::NotRegular))
+        ));
+        let folder = Folder::new(
+            "large-settings",
+            &[("Dockerfile", "x"), (code_file::FILE, &" ".repeat(65_537))],
+        );
+        assert!(matches!(
+            folder.copy(),
+            Err(SourceError::CodeSettings(CodeFileError::Large))
+        ));
+        let folder = Folder::new(
+            "directory-settings",
+            &[
+                ("Dockerfile", "x"),
+                ("orcargo.app.yaml/answers", "version: 1"),
+            ],
+        );
+        assert!(matches!(
+            folder.copy(),
+            Err(SourceError::CodeSettings(CodeFileError::NotRegular))
+        ));
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_built_is_refused() {
+        let invalid = Folder::new(
+            "bad-settings",
+            &[
+                ("Dockerfile", "FROM scratch"),
+                (code_file::FILE, "version: 1\nstart: []"),
+            ],
+        );
+        assert!(matches!(
+            check(&invalid.app()),
+            Err(SourceError::CodeSettings(CodeFileError::Key("start", _)))
+        ));
         let folder = Folder::new("wrong", &[("main.py", "x")]);
         assert!(matches!(folder.copy(), Err(SourceError::NoDockerfile(_))));
         let missing = copy(

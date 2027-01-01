@@ -204,8 +204,8 @@ stops during an update. What improves is that no step is forgotten and a failure
 
 ## Building an app
 
-`orcargo create` and `orcargo build` make an image from the `Dockerfile` of a folder. [Apps](apps.md#start-from-code-in-a-folder) says
-how it is used; here is why it is so.
+`orcargo create` and `orcargo build` make an image using the Dockerfile in the copied code. `orcargo.app.yaml` can give a path and stage.
+[Apps](apps.md#start-from-code-in-a-folder) says how it is used; here is why it is so.
 
 - **The builder is our own container of BuildKit, with a limit on its memory.** `docker build --memory` was tried with a step that takes 900 MB
   and a limit of 256 MB. Docker 27.5 said nothing and let it have all. Docker 29.10 held the limit, but for each step by itself, and steps run
@@ -221,9 +221,12 @@ how it is used; here is why it is so.
   so a build cannot replace an image of somebody else.
 - **The code is copied before the wait for another build,** so the version is the code of the moment it was asked for. The copy is private and
   removed after.
-- **What an app says about itself stands in its settings file,** in one line of comment, and the rest of that file and the Compose file are made from
+- **The owner’s answers stand in the app’s settings file,** in one line of comment, and the rest of that file and the Compose file are made from
   it. So the answers and the files cannot differ. Before a change Orcargo makes the files again and compares: one that somebody changed by hand is
   not written over.
+- **The code’s runtime answers travel with the version** in the image label. Every build writes it, even when the code gives no answers.
+  Install and update use the version’s before command and health page in preference to the owner’s answers for those keys. Status and recovery
+  use the image named in the env file. When the code supplies a start command, the version tag becomes available after Docker has applied it.
 - **A new data folder is moved while the old container still stands.** The volume is filled and backed up first, and only then the container
   is made anew. Until that moment every failure leads back to the container with the data in it. A file (`data-moving.json`) says from the first
   step to the last that this goes on: after a crash two places can hold data, so no start and no update runs before the move is settled.
@@ -483,8 +486,8 @@ work: one page for the stacks of a machine, where a person sees a problem and do
   (`application/zip` for the one address that takes a file, which is a type that a form of another website cannot send either),
   and an `Origin`, when there is one, must be `http://` and the `Host`. No answer allows another website anything (no CORS).
 - **No free command.** The page sends one of a few orders. A name must belong to the stack, a version must look like one, and the
-  steps come from `orcargo.yaml`, which the page cannot change. One exception: an owner with a fresh password sets what an app from code runs
-  before a start. It runs in the container of that app only, where the code that the same owner sends runs anyway.
+  steps come from `orcargo.yaml`. An owner with a fresh password can set the command before a start for an app from code. The code they send
+  can also supply that command in `orcargo.app.yaml`. It runs in the app’s own image, where that owner’s code runs anyway.
 - **The page has no updater of its own.** `update` and `rollback` run the same code as in a terminal, under the same lock.
 - **A question belongs to one change.** An answer names both, so a late click cannot answer the next question.
 - **An old answer never looks good,** and no button works on top of one. After a change the stack is looked at again first.

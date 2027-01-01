@@ -5,6 +5,11 @@ break something, and says so here.
 
 ## [Unreleased]
 
+**New:**
+
+- Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](docs/apps.md#settings-that-travel-with-the-code).
+  Each version carries its own answers. Where the code gives a health page or a command before a start, it wins over the owner's answer.
+
 ## [0.19.0] - 2027-01-01
 
 The gateway keeps answering whatever your stacks are called, and a Git server can say that there is a new commit.

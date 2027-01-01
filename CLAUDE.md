@@ -83,6 +83,7 @@ For people: `README.md` (short) and `docs/guide/`. A new setting goes into the t
 | `src/accounts/git.rs`, `webapp/src/orcargo/panel/Git.tsx` | The same from the page: the addresses, and the fields of a Git server. No answer holds a token or a private key |
 | `src/accounts/code.rs`, `webapp/src/orcargo/panel/Code.tsx` | An app or a new version from that file: the addresses and the windows |
 | `src/build.rs`, `src/build_command.rs` | `create` and `build`: the builder with its limits, one build at a time, the files of an app from code; their command line |
+| `src/code_file.rs` | `orcargo.app.yaml`: the settings supplied with the code, validation, and the runtime answers put in the image label |
 | `src/code_app.rs`, `src/update/entries.rs`, `scripts/demo-code.sh` | What an app from code says about itself (data folder, command before a start, health page) and the files made from that; changing it, with the data that moves into the volume; the rehearsal with a real Docker. A change of a text in these files makes the apps that exist look changed by hand: read them back in the old form too |
 | `src/accounts/entries.rs`, `webapp/src/orcargo/panel/Entries.tsx` | The same three answers from the page: the addresses, the fields and the window |
 | `src/version.rs` | The version in the env file |
