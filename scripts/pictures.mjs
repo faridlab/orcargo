@@ -251,6 +251,9 @@ Object.assign(answers, {
       follow: { state: "on", version: null, since: null, why: null },
     },
   },
+  "GET stacks/6/webhook": {
+    webhook: { addresses: [`https://site.example.com/.well-known/orcargo/hook/${"0123456789abcdef".repeat(2)}`], missing: [] },
+  },
   "GET stacks/6/variables": [],
 });
 /** The stacks that a picture shows. */

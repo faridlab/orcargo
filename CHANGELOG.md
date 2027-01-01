@@ -5,6 +5,18 @@ break something, and says so here.
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
+The gateway keeps answering whatever your stacks are called, and a Git server can say that there is a new commit.
+
+**Before you upgrade:**
+
+- **If you use the gateway, make it anew once after the upgrade:** `orcargo gateway install`, or `orcargo gateway install --public` for a public one.
+- No field of `--json` or the API went away, and the database did not change.
+- Going back to 0.18.0: it takes the gateway out of its new network, and then no address answers. Run `orcargo gateway remove` and
+  `orcargo gateway install` (with `--public` for a public one) with 0.18.0; `install` alone does not repair it. 0.18.0 then has its old fault again. After an owner
+  set a webhook on the page, the screen **Activity** does not open in 0.18.0. Webhooks do nothing there. The apps keep running, and nothing is lost.
+
 **Fixed:**
 
 - The gateway stopped answering on every address once it joined the network of a stack whose name comes before `orcargo-gateway` in the alphabet,
@@ -18,7 +30,10 @@ break something, and says so here.
   takes the signing token of GitLab. A new commit then goes live without the wait of up to a minute. The message only makes Orcargo ask the Git server;
   the panel stays closed to the outside. It needs a public gateway on Linux, and one that is there has to be made anew once with
   `orcargo gateway install --public`. An owner also sets it on the page of the app, on the card **Code**, which says what is still missing.
-  See [start from code in a folder](docs/apps.md#start-from-code-in-a-folder).
+  See [start from code in a folder](https://github.com/faridlab/orcargo/blob/v0.19.0/docs/apps.md#start-from-code-in-a-folder).
+
+**Not in it yet:** an app still needs a `Dockerfile`, and submodules and files in Git LFS are not fetched. The webhook was tried with messages that we
+signed ourselves, not with one from GitHub or GitLab. With SELinux, as on Fedora and RHEL, the system can forbid the gateway to pass messages on.
 
 ## [0.18.0] - 2026-12-31
 
