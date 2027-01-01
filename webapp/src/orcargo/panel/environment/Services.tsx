@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Card } from "@/components/page/Card";
-import { Detail, Mark } from "../../parts";
-import { hiddenOnce, type Report, standingOf } from "../../report";
+import { Detail, Mark, WhyNot } from "../../parts";
+import { hiddenOnce, type Report, servicesForCard, standingOf } from "../../report";
 import e from "./environment.module.css";
 
 /** One value of a row. Its name is the head of the column on a wide screen, and stands over it on a narrow one. */
@@ -43,7 +43,7 @@ export function ServiceTable({ report, old }: { report: Report; old?: boolean })
         <span>Host ports</span>
       </div>
       <ul aria-label="Services">
-        {services.map((one) => (
+        {servicesForCard(services).map((one) => (
           <li key={one.container || one.service} className={e.gridRow}>
             <Cell label="Service">
               <strong>{one.service}</strong>
@@ -65,6 +65,7 @@ export function ServiceTable({ report, old }: { report: Report; old?: boolean })
             <Cell label="Host ports" empty={!one.ports?.length}>
               {one.ports?.length ? one.ports.join(", ") : none}
             </Cell>
+            <WhyNot why={one.why} />
           </li>
         ))}
       </ul>

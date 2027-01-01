@@ -67,8 +67,10 @@ const reports = {
   2: {
     outcome: "fail",
     services: [
-      service("billing", "api", "1.9.0", { health: "unhealthy", since: "Up 2 hours (unhealthy)", outcome: "fail" }),
-      service("billing", "worker", "1.9.0", { state: "exited", health: "", since: "Exited (1) 2 hours ago", outcome: "fail" }),
+      service("billing", "api", "1.9.0", { health: "unhealthy", since: "Up 2 hours (unhealthy)", outcome: "fail",
+        why: { reason: "It runs, but its health check fails.", check: "connection refused", lines: "listening on port 8080\nthe queue does not answer" } }),
+      service("billing", "worker", "1.9.0", { state: "exited", health: "", since: "Exited (137) 2 hours ago", outcome: "fail",
+        why: { reason: "It ran out of memory and was ended. Docker started it again 4 times.", exit_code: 137, out_of_memory: true, restarts: 4, lines: "reading the invoices of November\nreading the invoices of December" } }),
       service("billing", "db", "16.4"),
     ],
     findings: [disk, finding("backup", "30 hours ago; it may be at most 26 hours old", "fail", { time: now - 30 * HOUR })],
@@ -404,6 +406,13 @@ const pictures = {
       await click("Read the review");
       await see("Review of 2.5.0");
       await run('[...document.querySelectorAll("main h2")].find((one) => one.innerText.startsWith("Review of")).scrollIntoView(); scrollBy(0, -40)');
+    },
+  },
+  why: {
+    path: "stacks/2", height: 860, before: async () => {
+      await see("It ran out of memory");
+      await run('[...document.querySelectorAll("main details")].filter((one) => one.innerText.startsWith("Last lines")).forEach((one) => { one.open = true; })');
+      await run('[...document.querySelectorAll("main h2")].find((one) => one.innerText === "Services").scrollIntoView(); scrollBy(0, -40)');
     },
   },
   logs: {

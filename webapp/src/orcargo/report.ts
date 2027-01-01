@@ -14,6 +14,14 @@ export interface Service {
   /** The ports of the machine it holds; left out when there are none. */
   ports?: number[];
   outcome: Outcome;
+  why?: {
+    reason: string;
+    exit_code?: number;
+    out_of_memory?: boolean;
+    restarts?: number;
+    check?: string;
+    lines?: string;
+  };
 }
 
 export interface Finding {
@@ -94,6 +102,25 @@ export function hiddenOnce(): (text: string | null | undefined, bad: boolean) =>
     said = true;
     return text;
   };
+}
+
+/** The reasons in a service list share one notice for text hidden from viewers. */
+export function servicesForCard(services: Service[], mayReadText = true): Service[] {
+  const say = hiddenOnce();
+  const programText = (value?: string) =>
+    say(mayReadText || !value ? value : HIDDEN, true) ?? undefined;
+  return services.map((one) => {
+    if (!one.why) return one;
+    const { check, lines } = one.why;
+    return {
+      ...one,
+      why: {
+        ...one.why,
+        check: programText(check),
+        lines: programText(lines),
+      },
+    };
+  });
 }
 
 /**

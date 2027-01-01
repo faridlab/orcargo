@@ -398,25 +398,37 @@ fn lines_of(
     tail: u32,
     since: Option<&str>,
 ) -> Result<Vec<Line>, LogsError> {
-    let lines = compose::logs(machine, &container.name, tail, since).map_err(|error| {
-        LogsError::Unreadable(format!(
-            "{}: {}",
-            container.name,
-            message_of(settings, &error)
-        ))
+    Ok(
+        clean_lines(machine, settings, &container.name, tail, since)?
+            .into_iter()
+            .map(|(time, text)| Line {
+                format: 1,
+                time,
+                service: container.service.clone(),
+                container: container.name.clone(),
+                text,
+                gap: false,
+            })
+            .collect(),
+    )
+}
+
+/// The ordered timestamps and cleaned text of one container's lines.
+pub(crate) fn clean_lines(
+    machine: &dyn Machine,
+    settings: &Settings,
+    container: &str,
+    tail: u32,
+    since: Option<&str>,
+) -> Result<Vec<(String, String)>, LogsError> {
+    let lines = compose::logs(machine, container, tail, since).map_err(|error| {
+        LogsError::Unreadable(format!("{container}: {}", message_of(settings, &error)))
     })?;
     Ok(lines
         .iter()
         .map(|line| {
             let (time, text) = line.split_once(' ').unwrap_or((line, ""));
-            Line {
-                format: 1,
-                time: time.to_owned(),
-                service: container.service.clone(),
-                container: container.name.clone(),
-                text: probe::clean(settings, text),
-                gap: false,
-            }
+            (time.to_owned(), probe::clean(settings, text))
         })
         .collect())
 }

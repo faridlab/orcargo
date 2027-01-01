@@ -386,6 +386,45 @@ operator, `POST addresses/<id>/look` only.
 
 ## The panel
 
+### `GET stacks/<id>/status`
+
+Returns the same format 1 report as `orcargo status --json`. A failed container or one with health
+`starting` or `unhealthy` can have a `why` object. Services with no container or with a disabled
+profile omit it. Within `why`, only `reason` is required. Docker can report an `exit_code` after a
+container ends, `out_of_memory` when true, and `restarts` when greater than zero. The last failed health
+check appears in `check` and up to ten recent log lines appear in `lines`, when available and the
+settings can be read. Viewers see "The details are for operators." in each of those fields when present.
+
+```json answer
+{
+  "format": 1,
+  "command": "status",
+  "name": "shop",
+  "environment": "dev",
+  "outcome": "fail",
+  "services": [
+    {
+      "service": "app",
+      "container": "shop-app-1",
+      "version": "1.0",
+      "state": "exited",
+      "health": "-",
+      "since": "Exited (137) 2 seconds ago",
+      "outcome": "fail",
+      "why": {
+        "reason": "It ran out of memory and was ended. Docker started it again 4 times.",
+        "exit_code": 137,
+        "out_of_memory": true,
+        "restarts": 4,
+        "check": "connection refused",
+        "lines": "first line\nsecond line"
+      }
+    }
+  ],
+  "findings": []
+}
+```
+
 ### `GET activity`
 
 Newest first, 50 at a time. `next` is what to ask for the older ones with `?before=`, or `null`. `unread` are the numbers of

@@ -19,12 +19,43 @@ use orcargo::machine::{Machine, Output, RunError};
 use orcargo::panel::{Ask, Launch, Panel, Refusal};
 use serde_json::{json, Value};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum AfterRestart {
+    #[default]
+    Healthy,
+    Starts,
+    NoCheck,
+    RestartsOnce,
+    NoCount,
+    Unhealthy,
+    Exits,
+    Crashes,
+    Starting,
+    NoAnswer,
+}
+
+impl AfterRestart {
+    fn state(self, waited: u32) -> (&'static str, &'static str, i32) {
+        match self {
+            Self::Healthy => ("running", "healthy", 0),
+            Self::Starts if waited >= 2 => ("running", "healthy", 0),
+            Self::NoCheck | Self::RestartsOnce | Self::NoCount => ("running", "", 0),
+            Self::Unhealthy => ("running", "unhealthy", 0),
+            Self::Exits => ("exited", "", 1),
+            Self::Crashes => ("restarting", "", 139),
+            _ => ("running", "starting", 0),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Docker {
     /// Every command that changes something.
     did: Mutex<Vec<String>>,
     history: Mutex<String>,
     looks: AtomicU32,
+    after_restart: AfterRestart,
+    waited: AtomicU32,
     /// Docker refuses to restart.
     refuses: AtomicBool,
     /// This program fails in a way nobody planned.
@@ -39,6 +70,76 @@ struct Docker {
 impl Docker {
     fn did(&self) -> Vec<String> {
         self.did.lock().unwrap().clone()
+    }
+    fn ps(&self) -> Output {
+        let did = self.did.lock().unwrap();
+        let restarted = did.iter().any(|line| line == "docker restart shop-app-1");
+        let waited = self.waited.load(Ordering::Relaxed);
+        let (state, health, code) = if restarted {
+            if self.after_restart == AfterRestart::NoAnswer {
+                return Output::default();
+            }
+            self.after_restart.state(waited)
+        } else {
+            AfterRestart::Healthy.state(0)
+        };
+        let all = did.iter().any(|line| line.ends_with("up -d"));
+        let jobs = all || did.iter().any(|line| line == "docker start shop-jobs-1");
+        let mail = all || did.iter().any(|line| line.ends_with("up -d mail"));
+        let mut ps = vec![
+            json!({"Name":"shop-app-1","Service":"app","Image":"shop:1.0","State":state,"Health":health,"ExitCode":code,
+                   "Publishers":[{"PublishedPort":8080},{"PublishedPort":8080},{"PublishedPort":0}]}),
+            json!({"Name":"shop-jobs-1","Service":"jobs","Image":"shop:1.0","State":"exited",
+                   "ExitCode":i32::from(!jobs)}),
+        ];
+        if mail {
+            ps.push(json!({"Name":"shop-mail-1","Service":"mail","Image":"shop:1.0","State":"running","Health":"healthy"}));
+        }
+        if all {
+            ps.push(json!({"Name":"shop-tools-1","Service":"tools","State":"running","Health":"unhealthy"}));
+        }
+        good(
+            &ps.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    fn inspection(&self, line: &str, args: &[&str]) -> Option<Output> {
+        if line.starts_with("docker inspect --format {{.RestartCount}}") {
+            let waited = self.waited.load(Ordering::Relaxed);
+            let count = match self.after_restart {
+                AfterRestart::NoCount => return Some(Output::default()),
+                AfterRestart::Crashes => waited / 2,
+                AfterRestart::RestartsOnce => u32::from(waited >= 4),
+                _ => 0,
+            };
+            let counts: Vec<_> = args[3..]
+                .iter()
+                .map(|name| format!("{count} /{name}"))
+                .collect();
+            return Some(good(&counts.join("\n")));
+        }
+        if line.contains("{{json .State}}") {
+            let waited = self.waited.load(Ordering::Relaxed);
+            let (state, health, code) = if line.ends_with("shop-jobs-1") {
+                ("exited", "", 1)
+            } else {
+                self.after_restart.state(waited)
+            };
+            let restarts = if self.after_restart == AfterRestart::Crashes {
+                waited / 2
+            } else {
+                0
+            };
+            return Some(good(&json!({
+                "State":{"Status":state,"ExitCode":code,"OOMKilled":false,
+                    "Health":{"Status":health,"Log":[{"ExitCode":1,"Output":"check used topsecret1"}]}},
+                "RestartCount":restarts
+            }).to_string()));
+        }
+        None
     }
 }
 
@@ -69,13 +170,15 @@ impl Machine for Shared {
             ));
         }
         if line.contains("ps -a") {
-            return Ok(good(
-                r#"{"Name":"shop-app-1","Service":"app","Image":"shop:1.0","State":"running","Health":"healthy","Publishers":[{"PublishedPort":8080},{"PublishedPort":8080},{"PublishedPort":0}]}
-{"Name":"shop-jobs-1","Service":"jobs","Image":"shop:1.0","State":"exited","ExitCode":1}"#,
-            ));
+            return Ok(self.0.ps());
+        }
+        if let Some(answer) = self.0.inspection(&line, args) {
+            return Ok(answer);
         }
         if line.starts_with("docker stats") {
-            assert!(line.ends_with("{{json .}} shop-app-1"), "{line}");
+            // One that does not run uses nothing, so it is not asked about.
+            assert!(line.contains("{{json .}} shop-app-1"), "{line}");
+            assert!(!line.contains("shop-jobs-1"), "{line}");
             if self.0.refuses.load(Ordering::Relaxed) {
                 return Ok(Output {
                     stderr: "no such thing as topsecret1".to_owned(),
@@ -190,7 +293,11 @@ impl Machine for Shared {
     fn locked(&self, _: &Path) -> bool {
         false
     }
-    fn wait(&self, _: Duration) {}
+    fn wait(&self, pause: Duration) {
+        self.0
+            .waited
+            .fetch_add(u32::try_from(pause.as_secs()).unwrap(), Ordering::Relaxed);
+    }
     fn exists(&self, _: &Path) -> bool {
         false
     }
@@ -224,6 +331,7 @@ environments:
     compose_file: compose.yaml
     env_file: .env
     version_setting: IMAGE
+    finishes: [jobs]
     update:
       before_migrate: [stop]
       migrate: [migrate]
@@ -405,7 +513,69 @@ fn starts_stops_and_restarts_only_what_belongs_to_the_stack() {
             );
         }
         assert_eq!(docker.did().len(), 6);
+        assert_eq!(docker.waited.load(Ordering::Relaxed), 0);
     });
+}
+
+#[test]
+fn a_restart_waits_until_the_service_is_healthy_or_says_why() {
+    use AfterRestart::{
+        Crashes, Exits, NoAnswer, NoCheck, NoCount, RestartsOnce, Starting, Starts, Unhealthy,
+    };
+    for (name, after_restart, waited, problem, last_line) in [
+        ("healthy", Starts, 2, None, Some("shop-app-1 is healthy.")),
+        ("no-check", NoCheck, 10, None, Some("shop-app-1 runs. It has no health check, so nothing shows that it works.")),
+        ("restarts-once", RestartsOnce, 14, None, Some("shop-app-1 runs. It has no health check, so nothing shows that it works.")),
+        ("no-count", NoCount, 120, Some("shop-app-1 is not healthy: Docker does not answer."), None),
+        ("unhealthy", Unhealthy, 0, Some("shop-app-1 is not healthy: It runs, but its health check fails."), None),
+        ("exits", Exits, 2, Some("shop-app-1 is not healthy: It ended with an error (exit code 1)."), None),
+        ("crashes", Crashes, 6, Some("shop-app-1 is not healthy: It crashed (exit code 139). Docker started it again 3 times."), None),
+        ("starting", Starting, 120, Some("shop-app-1 is not healthy: It runs, and its health check has not succeeded yet."), None),
+        ("no-answer", NoAnswer, 120, Some("shop-app-1 is not healthy: Docker does not answer."), None),
+    ] {
+        let docker = Arc::new(Docker { after_restart, ..Docker::default() });
+        with_page(name, &docker, |page| {
+            let ended = act(page, r#"{"do":"restart","name":"shop-app-1"}"#);
+            assert_eq!(ended["problem"].as_str(), problem, "{ended}");
+            let lines = ended["lines"].as_array().unwrap();
+            assert!(lines.contains(&json!("Waiting until shop-app-1 is healthy, at most 2 minutes.")), "{ended}");
+            if let Some(line) = last_line {
+                assert_eq!(lines.last(), Some(&json!(line)), "{ended}");
+            }
+            if after_restart == Unhealthy {
+                for line in ["The health check said: check used [hidden]", "key is [hidden]"] {
+                    assert!(lines.contains(&json!(line)), "{ended}");
+                }
+            }
+            assert!(!ended.to_string().contains("topsecret1"), "{ended}");
+            assert_eq!(docker.waited.load(Ordering::Relaxed), waited, "{name}");
+        });
+    }
+}
+
+#[test]
+fn a_viewer_sees_the_reason_but_no_program_text() {
+    let name = "why-viewer";
+    let docker = Arc::<Docker>::default();
+    let panel = Panel::new(
+        vec![(stack(name), Shared(docker.clone()))],
+        launch(name, &docker),
+    );
+    let status = |caller| ask_as(caller, &panel, "stacks/0/status", None).unwrap();
+    let (operator, viewer) = (web(), viewer());
+    let (operator, viewer) = (status(&operator), status(&viewer));
+    let (operator, viewer) = (
+        &operator["services"][1]["why"],
+        &viewer["services"][1]["why"],
+    );
+    assert_eq!(viewer["reason"], "It ended with an error (exit code 1).");
+    assert_eq!(viewer["reason"], operator["reason"]);
+    assert_eq!(operator["check"], "check used [hidden]");
+    assert_eq!(operator["lines"], "first\nsecond\nkey is [hidden]");
+    for field in ["check", "lines"] {
+        assert_eq!(viewer[field], "The details are for operators.");
+    }
+    drop(std::fs::remove_dir_all(stack(name).folder));
 }
 
 #[test]

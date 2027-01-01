@@ -53,6 +53,7 @@ For people: `README.md` (short) and `docs/guide/`. A new setting goes into the t
 | `src/compose.rs` | Reading what Docker Compose answers |
 | `src/probe.rs` | Questions both commands ask |
 | `src/check.rs`, `src/status.rs` | The commands that look |
+| `src/why.rs` | Why a service is not well, from Docker state, health checks and logs |
 | `src/disk.rs`, `tests/disk.rs` | `disk`: what uses the disk of the machine, and the last look that the panel keeps. It only reads |
 | `src/update.rs` | `install`, `update` and `rollback` |
 | `src/restore_points.rs`, `src/update/to_backup.rs`, `src/restore_command.rs` | `backups` and `restore`: which backups are there and which may go back, putting one back, their command line |

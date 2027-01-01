@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { local, moment, Sentence } from "./parts";
+import { local, moment, Sentence, WhyNot } from "./parts";
 
 const at = (...when: [number, number, number, number, number]) =>
   Math.floor(new Date(...when).getTime() / 1000);
@@ -38,5 +38,24 @@ describe("a moment on the page", () => {
     for (const other of ["2026-12-29", "2026-99-99 10:00:00+00", "2026-12-29 10:00:00+0030"]) {
       expect(local(other)).toBe(other);
     }
+  });
+});
+
+describe("why a service is unwell", () => {
+  it("shows the reason and check, with the last lines closed at first", () => {
+    const reason = "It runs, but its health check fails.";
+    const lines = "shop is starting\nwaiting for the database";
+    render(<WhyNot why={{ reason, check: "connection refused", lines }} />);
+
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.getByText("The health check said: connection refused")).toBeTruthy();
+    const details = screen.getByText("Last lines it wrote").closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("pre")?.textContent).toBe(lines);
+  });
+
+  it("draws nothing for a service without a reason", () => {
+    const { container } = render(<WhyNot why={undefined} />);
+    expect(container.firstChild).toBeNull();
   });
 });

@@ -26,6 +26,8 @@ const START: u64 = 1_800_000_000;
 const CODE: &str = "orcargo-code/0123456789abcdef";
 
 struct Server {
+    why: Cell<u32>,
+    why_logs: Cell<u32>,
     /// The number of a deployment that this machine is told; empty when none is.
     deployment: Cell<&'static str>,
     files: RefCell<HashMap<PathBuf, String>>,
@@ -100,6 +102,8 @@ enum Gateway {
 impl Server {
     fn new() -> Self {
         Self {
+            why: Cell::new(0),
+            why_logs: Cell::new(0),
             deployment: Cell::new(""),
             files: RefCell::new(HashMap::from([(
                 "/srv/shop/.env".into(),
@@ -238,6 +242,44 @@ impl Server {
         })
     }
 
+    fn inspect_gateway(&self) -> Output {
+        let left = self.done.borrow().iter().any(|one| one == "leave");
+        let networks = if left && !matches!(self.gateway.get(), Gateway::Stuck | Gateway::Unsure) {
+            "orcargo-gateway,"
+        } else {
+            "orcargo-gateway,shop_default,"
+        };
+        Output {
+            success: self.gateway.get() != Gateway::None,
+            stdout: format!(
+                "{}\t{networks}\n",
+                if self.gateway.get() == Gateway::Foreign {
+                    "\"\""
+                } else {
+                    "\"/srv/data\""
+                }
+            ),
+            stderr: String::new(),
+        }
+    }
+
+    fn diagnosis(&self, line: &str) -> Option<Output> {
+        let stdout = if line.contains("{{json .State}}") {
+            self.why.set(self.why.get() + 1);
+            r#"{"State":{"Status":"running","ExitCode":0,"OOMKilled":false,"Health":{"Status":"unhealthy","Log":[{"ExitCode":1,"Output":"connection refused"}]}},"RestartCount":0}"#
+        } else if line.starts_with("docker logs --timestamps --tail 10") {
+            self.why_logs.set(self.why_logs.get() + 1);
+            "01 startup failed\n"
+        } else {
+            return None;
+        };
+        Some(Output {
+            success: true,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        })
+    }
+
     /// Answers how often the app was started again, and the command that asks the app itself.
     fn health_of_the_app(&self, line: &str) -> Option<Output> {
         if line == "sh -c ask-page" {
@@ -288,7 +330,10 @@ impl Machine for Server {
     fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<Output, RunError> {
         let line = format!("{program} {}", args.join(" "));
         let running = self.running.borrow().clone();
-        if let Some(output) = self.health_of_the_app(&line) {
+        if let Some(output) = self
+            .health_of_the_app(&line)
+            .or_else(|| self.diagnosis(&line))
+        {
             return Ok(output);
         }
         let good = |stdout: String| {
@@ -298,26 +343,8 @@ impl Machine for Server {
                 stderr: String::new(),
             })
         };
-        let left = self.done.borrow().iter().any(|one| one == "leave");
         if line.starts_with("docker inspect --type container") {
-            let networks =
-                if left && !matches!(self.gateway.get(), Gateway::Stuck | Gateway::Unsure) {
-                    "orcargo-gateway,"
-                } else {
-                    "orcargo-gateway,shop_default,"
-                };
-            return Ok(Output {
-                success: self.gateway.get() != Gateway::None,
-                stdout: format!(
-                    "{}\t{networks}\n",
-                    if self.gateway.get() == Gateway::Foreign {
-                        "\"\""
-                    } else {
-                        "\"/srv/data\""
-                    }
-                ),
-                stderr: String::new(),
-            });
+            return Ok(self.inspect_gateway());
         }
         if line.starts_with("docker network ls") {
             return good("shop_default\n".to_owned());
@@ -905,6 +932,31 @@ fn a_stack_that_asks_for_it_goes_back_by_itself_with_the_data_of_its_backup() {
         *server.breaks.borrow_mut() = "nothing";
         update_to(&server, "1.2").unwrap();
     }
+}
+
+#[test]
+fn an_update_that_gives_up_explains_the_service_once() {
+    let server = Server::new();
+    *server.sick.borrow_mut() = "1.1";
+    let mut person = yes();
+    let error =
+        update::update(&stack(), &server, &mut person, &"1.1".parse().unwrap()).unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "1.1 did not become healthy: app is not well: It runs, but its health check fails."
+        ),
+        "{error}"
+    );
+    assert!(
+        person
+            .saw
+            .contains("The health check said: connection refused\n"),
+        "{}",
+        person.saw
+    );
+    assert!(person.saw.contains("startup failed\n"), "{}", person.saw);
+    assert_eq!(server.why.get(), 1);
+    assert_eq!(server.why_logs.get(), 1);
 }
 
 #[test]
