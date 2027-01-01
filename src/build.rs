@@ -6,7 +6,7 @@
 
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -21,6 +21,8 @@ use crate::lock::{self, LockError};
 use crate::machine::{Machine, RunError};
 use crate::people::Moment;
 use crate::probe::message_of;
+use crate::railpack;
+pub use crate::railpack::Error as RailpackError;
 use crate::secret::SealError;
 use crate::settings::Settings;
 use crate::source::{self, Above, SourceError};
@@ -53,15 +55,23 @@ const TURN: Duration = Duration::from_secs(1);
 const TOO_LONG: &str = "orcargo: the time for a build is over";
 /// Builds, and ends the build when the time is over by stopping the builder: a build goes on in it after the
 /// program that asked for it is gone. The clock must not outlive this line, or it would stop a later build.
-const BUILD: &str = r#"( trap 'kill "$sleep" 2>/dev/null; exit' TERM; sleep "$ORCARGO_BUILD_SECONDS" > /dev/null 2>&1 & sleep=$!
+const CLOCK: &str = r#"( trap 'kill "$sleep" 2>/dev/null; exit' TERM; sleep "$ORCARGO_BUILD_SECONDS" > /dev/null 2>&1 & sleep=$!
   wait "$sleep" && echo "orcargo: the time for a build is over" && docker buildx stop "$ORCARGO_BUILDER" ) &
 clock=$!
 trap 'kill "$clock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM HUP
-set -- --label "$ORCARGO_BUILD_LABEL"
+"#;
+
+const BUILD: &str = r#"set -- --label "$ORCARGO_BUILD_LABEL"
 if [ -n "$ORCARGO_BUILD_FILE" ]; then set -- "$@" --file "$ORCARGO_BUILD_FILE"; fi
 if [ -n "$ORCARGO_BUILD_TARGET" ]; then set -- "$@" --target "$ORCARGO_BUILD_TARGET"; fi
 docker buildx build --builder "$ORCARGO_BUILDER" --load --provenance=false --progress=plain --tag "$ORCARGO_BUILD_IMAGE" "$@" "$ORCARGO_BUILD_SOURCE""#;
+
+// A cached planning failure would keep failing after the network recovered.
+const PLAN_BUILD: &str = r#"printf '%s\n' "$ORCARGO_PLAN_RECIPE" |
+docker buildx build --builder "$ORCARGO_BUILDER" --no-cache --progress=plain --output "$ORCARGO_PLAN_OUTPUT" --file - "$ORCARGO_BUILD_SOURCE""#;
+
+const RAILPACK_BUILD: &str = r#"docker buildx build --builder "$ORCARGO_BUILDER" --load --provenance=false --progress=plain --tag "$ORCARGO_BUILD_IMAGE" --build-arg "BUILDKIT_SYNTAX=$ORCARGO_RAILPACK_FRONTEND" --build-arg "cache-key=$ORCARGO_RAILPACK_APP" --file "$ORCARGO_BUILD_FILE" "$ORCARGO_BUILD_SOURCE""#;
 
 /// Why there is no new image.
 #[derive(Debug, Error)]
@@ -72,9 +82,9 @@ pub enum BuildError {
     /// The code cannot be used.
     #[error(transparent)]
     Source(#[from] SourceError),
-    /// The code that arrived cannot be built.
-    #[error("the code has no Dockerfile in the copy; keep a top-level Dockerfile or set `build.dockerfile` in `orcargo.app.yaml`, and check `.gitignore`")]
-    NoDockerfile,
+    /// Railpack could not make a usable plan.
+    #[error(transparent)]
+    Railpack(#[from] RailpackError),
     /// The zip file cannot be used.
     #[error(transparent)]
     Unzip(#[from] UnzipError),
@@ -293,11 +303,7 @@ impl Code<'_> {
                 let zip = Sent(zip_file(stack, version));
                 let apart = Work::new(history::folder(stack).join(format!("{WORK}{version}-zip")))?;
                 let code = unzip::open(&zip.0, &apart.0)?;
-                source::copy_with_settings(&code, to, Above::Never).map_err(|error| match error {
-                    // The folder that it names is gone by then, and nobody else knows it.
-                    SourceError::NoDockerfile(_) => BuildError::NoDockerfile,
-                    error => error.into(),
-                })
+                Ok(source::copy_with_settings(&code, to, Above::Never)?)
             }
         }
     }
@@ -517,14 +523,17 @@ fn build_image(
     settings: &CodeFile,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
+    if settings.dockerfile.is_none() && !source.join(source::DOCKERFILE).is_file() {
+        return build_railpack(machine, source, image, memory, &settings.runtime, person);
+    }
     // A concurrent update must never be able to start the image with its original command.
-    let staging = match &settings.runtime.start {
-        Some(_) => {
-            let (name, version) = image.rsplit_once(':').ok_or(BuildError::Failed)?;
-            Some(format!("{name}-start:{version}"))
-        }
-        None => None,
-    };
+    let staging = settings
+        .runtime
+        .start
+        .as_ref()
+        .map(|_| staging_tag(image))
+        .transpose()?;
+    let builder = StopBuilder(machine);
     let result = build(
         machine,
         source,
@@ -533,42 +542,194 @@ fn build_image(
         settings,
         person,
     );
-    // Ending the client alone can leave the builder running.
-    drop(machine.run("docker", &["buildx", "stop", BUILDER], QUICK));
+    drop(builder);
     let (Some(staging), Some(start)) = (staging, &settings.runtime.start) else {
         return result;
     };
-    if let Err(error) = result {
-        // The failed build may not have loaded an image.
-        if docker(
-            machine,
-            "remove the temporary tag",
-            &["image", "rm", "--no-prune", &staging],
-        )
-        .is_err()
-        {
-            person.show(
-                "The build could not remove its temporary image tag, or no image was loaded.",
-            );
-        }
-        return Err(error);
-    }
-    finish_start(machine, &staging, image, start, person)
+    built_staging(machine, &staging, result, person)?;
+    publish_staged(machine, &staging, image, person, || {
+        set_start(machine, &staging, start)
+    })
 }
 
-fn finish_start(
+// Ending the client alone can leave the builder running, even when planning failed.
+struct StopBuilder<'a>(&'a dyn Machine);
+
+impl Drop for StopBuilder<'_> {
+    fn drop(&mut self) {
+        drop(self.0.run("docker", &["buildx", "stop", BUILDER], QUICK));
+    }
+}
+
+fn build_railpack(
+    machine: &dyn Machine,
+    source: &Path,
+    image: &str,
+    memory: Bytes,
+    runtime: &code_file::Runtime,
+    person: &mut dyn Person,
+) -> Result<(), BuildError> {
+    let builder = StopBuilder(machine);
+    let source = absolute(source)?;
+    // The local exporter writes in this private folder, outside both Docker contexts.
+    let mut work = source.as_os_str().to_os_string();
+    work.push("-railpack");
+    let work = Work::new(work.into())?;
+    let output = work.0.join("out");
+    let staging = staging_tag(image)?;
+    let (app, _) = image.rsplit_once(':').ok_or(BuildError::Failed)?;
+    show_limits(person, memory);
+    let begun = Instant::now();
+    let plan = plan_railpack(machine, &source, &output, memory, runtime, person)?;
+    person.show(&plan.summary(runtime));
+    if person.stopped() {
+        return Err(BuildError::Stopped);
+    }
+    let seconds = LIMIT.saturating_sub(begun.elapsed()).as_secs();
+    if seconds == 0 {
+        return Err(BuildError::TooLong);
+    }
+    let seconds = seconds.to_string();
+    let plan_file = output.join(railpack::PLAN);
+    let source = source.to_string_lossy();
+    let plan_file = plan_file.to_string_lossy();
+    let variables = [
+        ("ORCARGO_BUILDER", BUILDER),
+        ("ORCARGO_BUILD_IMAGE", &staging),
+        ("ORCARGO_BUILD_SOURCE", &*source),
+        ("ORCARGO_BUILD_SECONDS", &seconds),
+        ("ORCARGO_BUILD_FILE", &*plan_file),
+        ("ORCARGO_RAILPACK_FRONTEND", railpack::FRONTEND),
+        ("ORCARGO_RAILPACK_APP", app),
+    ];
+    let built = build_step(machine, RAILPACK_BUILD, &variables, memory, person);
+    drop(builder);
+    built_staging(machine, &staging, built, person)?;
+    publish_staged(machine, &staging, image, person, || {
+        let start = plan.start_override(runtime);
+        commit_railpack(machine, &staging, runtime, start.as_deref())
+    })
+}
+
+fn plan_railpack(
+    machine: &dyn Machine,
+    source: &Path,
+    output: &Path,
+    memory: Bytes,
+    runtime: &code_file::Runtime,
+    person: &mut dyn Person,
+) -> Result<railpack::Plan, BuildError> {
+    let seconds = LIMIT.as_secs().to_string();
+    let recipe = railpack::recipe();
+    // Buildx parses --output as CSV, so a comma or quote in a folder name must be escaped.
+    let output_path = output.to_string_lossy();
+    let export = if output_path.contains([',', '"', '\r', '\n']) {
+        format!("type=local,\"dest={}\"", output_path.replace('"', "\"\""))
+    } else {
+        format!("type=local,dest={output_path}")
+    };
+    let source = source.to_string_lossy();
+    let variables = [
+        ("ORCARGO_BUILDER", BUILDER),
+        ("ORCARGO_BUILD_SOURCE", &*source),
+        ("ORCARGO_BUILD_SECONDS", &seconds),
+        ("ORCARGO_PLAN_RECIPE", &recipe),
+        ("ORCARGO_PLAN_OUTPUT", &export),
+    ];
+    build_step(machine, PLAN_BUILD, &variables, memory, person)?;
+    match railpack::load(output, runtime.start.is_some()) {
+        Err(RailpackError::Killed) => Err(BuildError::OutOfMemory(memory)),
+        result => Ok(result?),
+    }
+}
+
+fn commit_railpack(
+    machine: &dyn Machine,
+    image: &str,
+    runtime: &code_file::Runtime,
+    start: Option<&str>,
+) -> Result<(), BuildError> {
+    let json = serde_json::json!(runtime).to_string();
+    let label = format!("{}={json}", code_file::LABEL);
+    let mut options = vec!["--label", label.as_str()];
+    let port = runtime.port().map(|port| format!("PORT={port}"));
+    if let Some(port) = &port {
+        options.extend(["--env", port.as_str()]);
+    }
+    // Docker stores the command as one argument to Railpack's bash -c, with no extra quoting.
+    let cmd = start.as_slice();
+    commit_image(machine, image, &options, cmd, &[])?;
+    let config = image_config(machine, image, "read the new image configuration")?;
+    if config
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get(code_file::LABEL))
+        != Some(&json)
+    {
+        return Err(BuildError::Start(
+            "Docker did not keep the exact app settings label".to_owned(),
+        ));
+    }
+    if port.is_some_and(|port| !config.env.is_some_and(|env| env.contains(&port))) {
+        return Err(BuildError::Start("Docker did not keep PORT".to_owned()));
+    }
+    if start.is_some()
+        && (!config.entrypoint.is_some_and(|entrypoint| {
+            entrypoint
+                .iter()
+                .map(String::as_str)
+                .eq(["/bin/bash", "-c"])
+        }) || !config
+            .cmd
+            .iter()
+            .map(String::as_str)
+            .eq(cmd.iter().copied()))
+    {
+        return Err(BuildError::Start(
+            "Docker did not keep the exact start command".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn staging_tag(image: &str) -> Result<String, BuildError> {
+    let (name, version) = image.rsplit_once(':').ok_or(BuildError::Failed)?;
+    Ok(format!("{name}-start:{version}"))
+}
+
+fn built_staging(
+    machine: &dyn Machine,
+    staging: &str,
+    result: Result<(), BuildError>,
+    person: &mut dyn Person,
+) -> Result<(), BuildError> {
+    if result.is_err()
+        && docker(
+            machine,
+            "remove the temporary tag",
+            &["image", "rm", "--no-prune", staging],
+        )
+        .is_err()
+    {
+        // The failed build may not have loaded an image.
+        person.show("The build could not remove its temporary image tag, or no image was loaded.");
+    }
+    result
+}
+
+fn publish_staged(
     machine: &dyn Machine,
     staging: &str,
     image: &str,
-    start: &Start,
     person: &mut dyn Person,
+    finish: impl FnOnce() -> Result<(), BuildError>,
 ) -> Result<(), BuildError> {
     let mut published = false;
     let result = (|| {
         if person.stopped() {
             return Err(BuildError::Stopped);
         }
-        set_start(machine, staging, start)?;
+        finish()?;
         if person.stopped() {
             return Err(BuildError::Stopped);
         }
@@ -606,6 +767,35 @@ fn finish_start(
 }
 
 fn set_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), BuildError> {
+    commit_image(
+        machine,
+        image,
+        // Docker keeps the entrypoint of the container when the commit gives an empty one.
+        &["--entrypoint", ""],
+        &["true"],
+        &["--change", &start.cmd()],
+    )?;
+    let config = image_config(machine, image, "read the new start command")?;
+    if config
+        .entrypoint
+        .is_none_or(|entrypoint| entrypoint.is_empty())
+        && config.cmd.iter().map(String::as_str).eq(start.args())
+    {
+        Ok(())
+    } else {
+        Err(BuildError::Start(
+            "Docker did not keep the exact start command".to_owned(),
+        ))
+    }
+}
+
+fn commit_image(
+    machine: &dyn Machine,
+    image: &str,
+    options: &[&str],
+    command: &[&str],
+    instructions: &[&str],
+) -> Result<(), BuildError> {
     let original = docker(
         machine,
         "read the original image ID",
@@ -623,28 +813,20 @@ fn set_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), Bu
     let id = crate::secret::random::<8>()
         .map_err(|_| BuildError::Start("cannot name the temporary container".to_owned()))?;
     let name = format!("orcargo-start-{}", data_encoding::HEXLOWER.encode(&id));
-    let made = docker(
-        machine,
-        "create the temporary container",
-        &[
-            "create",
-            "--pull=never",
-            "--name",
-            &name,
-            // Docker keeps the entrypoint of the container when the commit gives an empty one.
-            "--entrypoint",
-            "",
-            image,
-            "true",
-        ],
-    );
-    let changed = made.and_then(|_| {
-        docker(
-            machine,
-            "commit the start command",
-            &["commit", "--change", &start.cmd(), &name, image],
-        )
-        .map(drop)
+    let mut create = vec!["create", "--pull=never", "--name", name.as_str()];
+    create.extend_from_slice(options);
+    create.push(image);
+    create.extend_from_slice(command);
+    let changed = docker(machine, "create the temporary container", &create).and_then(|_| {
+        let mut commit = vec!["commit"];
+        commit.extend_from_slice(instructions);
+        commit.extend([name.as_str(), image]);
+        let action = if instructions.is_empty() {
+            "commit the image configuration"
+        } else {
+            "commit the start command"
+        };
+        docker(machine, action, &commit).map(drop)
     });
     // Even a lost reply may have left the named container or changed the tag.
     let removed = docker(
@@ -653,36 +835,31 @@ fn set_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), Bu
         &["rm", "-v", &name],
     );
     remove_untagged(machine, original);
-    joined(changed, removed)?;
-    verify_start(machine, image, start)
+    joined(changed, removed)
 }
 
-fn verify_start(machine: &dyn Machine, image: &str, start: &Start) -> Result<(), BuildError> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Config {
-        entrypoint: Option<Vec<String>>,
-        cmd: Vec<String>,
-    }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ImageConfig {
+    entrypoint: Option<Vec<String>>,
+    cmd: Vec<String>,
+    labels: Option<std::collections::BTreeMap<String, String>>,
+    env: Option<Vec<String>>,
+}
+
+fn image_config(
+    machine: &dyn Machine,
+    image: &str,
+    action: &str,
+) -> Result<ImageConfig, BuildError> {
     let saved = docker(
         machine,
-        "read the new start command",
+        action,
         &["image", "inspect", "--format", "{{json .Config}}", image],
     )?;
-    let config = serde_json::from_str::<Config>(&saved).map_err(|_| {
+    serde_json::from_str(&saved).map_err(|_| {
         BuildError::Start("Docker did not give the new image configuration".to_owned())
-    })?;
-    if config
-        .entrypoint
-        .is_none_or(|entrypoint| entrypoint.is_empty())
-        && config.cmd.iter().map(String::as_str).eq(start.args())
-    {
-        Ok(())
-    } else {
-        Err(BuildError::Start(
-            "Docker did not keep the exact start command".to_owned(),
-        ))
-    }
+    })
 }
 
 fn remove_untagged(machine: &dyn Machine, id: &str) {
@@ -730,15 +907,9 @@ fn build(
     settings: &CodeFile,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
-    person.show(&format!(
-        "It gets at most {memory} of memory and {} minutes.",
-        LIMIT.as_secs() / 60
-    ));
+    show_limits(person, memory);
     let seconds = LIMIT.as_secs().to_string();
-    let source = source.canonicalize().map_err(|error| BuildError::File {
-        path: source.to_owned(),
-        source: error,
-    })?;
+    let source = absolute(source)?;
     let dockerfile = settings
         .dockerfile
         .as_ref()
@@ -761,21 +932,54 @@ fn build(
         ("ORCARGO_BUILD_FILE", &*dockerfile),
         ("ORCARGO_BUILD_TARGET", settings.target()),
     ];
+    build_step(machine, BUILD, &variables, memory, person)
+}
+
+fn show_limits(person: &mut dyn Person, memory: Bytes) {
+    person.show(&format!(
+        "It gets at most {memory} of memory and {} minutes.",
+        LIMIT.as_secs() / 60
+    ));
+}
+
+fn absolute(source: &Path) -> Result<PathBuf, BuildError> {
+    source.canonicalize().map_err(|error| BuildError::File {
+        path: source.to_owned(),
+        source: error,
+    })
+}
+
+fn build_step(
+    machine: &dyn Machine,
+    command: &str,
+    variables: &[(&str, &str)],
+    memory: Bytes,
+    person: &mut dyn Person,
+) -> Result<(), BuildError> {
     let (mut late, mut killed) = (false, false);
-    let good = machine.step(BUILD, &variables, &mut |line| {
+    let good = machine.step(&format!("{CLOCK}{command}"), variables, &mut |line| {
         late |= line == TOO_LONG;
         killed |= line.contains("exit code: 137") || line.contains("cannot allocate memory");
         person.show(line);
-    })?;
-    if good {
+    });
+    if command != BUILD && late {
+        return Err(BuildError::TooLong);
+    }
+    if command != BUILD && person.stopped() {
+        return Err(BuildError::Stopped);
+    }
+    if good? {
         return Ok(());
     }
     Err(if late {
         BuildError::TooLong
-    } else if person.stopped() {
+    } else if command == BUILD && person.stopped() {
         BuildError::Stopped
     } else if killed {
         BuildError::OutOfMemory(memory)
+    } else if command == PLAN_BUILD {
+        RailpackError::Planning("the planning build failed (see its output above)".to_owned())
+            .into()
     } else {
         BuildError::Failed
     })
@@ -790,6 +994,7 @@ mod tests {
     struct Listener {
         said: Vec<String>,
         stops: bool,
+        stop_at: Option<&'static str>,
     }
 
     impl Person for Listener {
@@ -797,6 +1002,7 @@ mod tests {
             None
         }
         fn show(&mut self, line: &str) {
+            self.stops |= self.stop_at.is_some_and(|marker| line.contains(marker));
             self.said.push(line.to_owned());
         }
         fn agrees(&mut self, _question: &str) -> bool {
@@ -811,6 +1017,38 @@ mod tests {
         Listener {
             said: Vec::new(),
             stops: false,
+            stop_at: None,
+        }
+    }
+
+    struct Planning {
+        exit: &'static str,
+        info: Option<String>,
+        plan: Option<String>,
+        step: (&'static [&'static str], bool),
+    }
+
+    impl Planning {
+        fn app(provider: &str, package: &str, version: &str, start: Option<&str>) -> Self {
+            Self {
+                exit: "0",
+                info: Some(serde_json::json!({
+                    "detectedProviders": [provider], "success": true,
+                    "resolvedPackages": { (package): {"name": package, "resolvedVersion": version} },
+                }).to_string()),
+                plan: Some(serde_json::json!({"deploy": {"startCommand": start}}).to_string()),
+                step: (&["planning finished"], true),
+            }
+        }
+
+        fn write(&self, path: &Path) {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("exit"), self.exit).unwrap();
+            for (name, text) in [("info.json", &self.info), (railpack::PLAN, &self.plan)] {
+                if let Some(text) = text {
+                    std::fs::write(path.join(name), text).unwrap();
+                }
+            }
         }
     }
 
@@ -827,6 +1065,8 @@ mod tests {
         fail: Option<&'static str>,
         saved_start: Option<&'static str>,
         keep_parent: bool,
+        planning: Option<Planning>,
+        bad_label: bool,
     }
 
     impl Pretend {
@@ -841,7 +1081,36 @@ mod tests {
                 fail: None,
                 saved_start: None,
                 keep_parent: false,
+                planning: None,
+                bad_label: false,
             }
+        }
+
+        fn config(&self) -> String {
+            if self.planning.is_none() {
+                return serde_json::json!({"Entrypoint": [], "Cmd": ["sh", "-c", self.saved_start.unwrap()]}).to_string();
+            }
+            let calls = self.args.borrow();
+            let create = calls
+                .iter()
+                .find(|args| args.first().is_some_and(|arg| arg == "create"))
+                .unwrap();
+            let value_of = |flag: &str| {
+                create
+                    .windows(2)
+                    .find(|pair| pair[0] == flag)
+                    .map(|pair| pair[1].as_str())
+            };
+            let (_, label) = value_of("--label").unwrap().split_once('=').unwrap();
+            let cmd = create
+                .iter()
+                .skip_while(|arg| *arg != "orcargo-code/abc-start:2")
+                .nth(1);
+            serde_json::json!({
+                "Entrypoint": ["/bin/bash", "-c"], "Cmd": [cmd.map_or("original start", String::as_str)],
+                "Labels": { (code_file::LABEL): if self.bad_label { "wrong label" } else { label } },
+                "Env": value_of("--env").into_iter().collect::<Vec<_>>(),
+            }).to_string()
         }
     }
 
@@ -855,7 +1124,9 @@ mod tests {
                 .push(args.iter().map(|arg| (*arg).to_owned()).collect());
             let (success, stdout) = match args {
                 [verb, ..] if Some(*verb) == self.fail => (false, String::new()),
-                ["image", "rm", "--no-prune", id] if self.keep_parent && *id == image_id().as_str() => {
+                ["image", "rm", "--no-prune", id]
+                    if self.keep_parent && *id == image_id().as_str() =>
+                {
                     return Ok(Output {
                         success: false,
                         stderr: "image has dependent child images".to_owned(),
@@ -871,9 +1142,7 @@ mod tests {
                     };
                     (true, tags.to_owned())
                 }
-                ["image", "inspect", "--format", "{{json .Config}}", ..] => (true,
-                    serde_json::json!({"Entrypoint": [], "Cmd": ["sh", "-c", self.saved_start.unwrap()]}).to_string()
-                ),
+                ["image", "inspect", "--format", "{{json .Config}}", ..] => (true, self.config()),
                 ["info", ..] => (true, "8000000000\n".to_owned()),
                 ["buildx", "inspect", ..] => (
                     self.builder.is_some(),
@@ -893,18 +1162,42 @@ mod tests {
             variables: &[(&str, &str)],
             show: &mut dyn FnMut(&str),
         ) -> Result<bool, RunError> {
-            assert_eq!(line, BUILD);
             self.variables.borrow_mut().extend(
                 variables
                     .iter()
                     .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
             );
-            let image = variables
-                .iter()
-                .find(|(name, _)| *name == "ORCARGO_BUILD_IMAGE");
+            let variable = |key: &str| variables.iter().find(|(name, _)| *name == key).unwrap().1;
+            if line == format!("{CLOCK}{PLAN_BUILD}") {
+                self.ran.borrow_mut().push("plan".to_owned());
+                let plan = self.planning.as_ref().unwrap();
+                let path = variable("ORCARGO_PLAN_OUTPUT")
+                    .strip_prefix("type=local,dest=")
+                    .unwrap();
+                assert!(!Path::new(path).starts_with(variable("ORCARGO_BUILD_SOURCE")));
+                assert_eq!(variable("ORCARGO_BUILDER"), BUILDER);
+                assert_eq!(variable("ORCARGO_BUILD_SECONDS"), "1800");
+                assert_eq!(variable("ORCARGO_PLAN_RECIPE"), railpack::recipe());
+                if plan.step.1 {
+                    plan.write(Path::new(path));
+                }
+                for line in plan.step.0 {
+                    show(line);
+                }
+                return Ok(plan.step.1);
+            }
+            if self.planning.is_some() {
+                assert_eq!(line, format!("{CLOCK}{RAILPACK_BUILD}"));
+                assert_eq!(variable("ORCARGO_BUILDER"), BUILDER);
+                assert_eq!(variable("ORCARGO_RAILPACK_FRONTEND"), railpack::FRONTEND);
+                assert_eq!(variable("ORCARGO_RAILPACK_APP"), "orcargo-code/abc");
+                assert!(Path::new(variable("ORCARGO_BUILD_FILE")).is_file());
+            } else {
+                assert_eq!(line, format!("{CLOCK}{BUILD}"));
+            }
             self.ran
                 .borrow_mut()
-                .push(format!("build {}", image.unwrap().1));
+                .push(format!("build {}", variable("ORCARGO_BUILD_IMAGE")));
             for line in self.build.0 {
                 show(line);
             }
@@ -977,6 +1270,7 @@ mod tests {
         assert_eq!(variable("ORCARGO_BUILD_LABEL"), label("{}"));
         assert_eq!(variable("ORCARGO_BUILD_FILE"), "");
         assert_eq!(variable("ORCARGO_BUILD_TARGET"), "");
+        assert!(!machine.ran.borrow().iter().any(|line| line == "plan"));
 
         std::fs::rename(
             folder.0.join("code/Dockerfile"),
@@ -998,8 +1292,9 @@ mod tests {
             .said
             .iter()
             .any(|line| line.contains("port 3000, health page /ready, command before a start")));
-        let script =
-            format!("docker() {{ printf '%s\\000' \"$@\"; }}\nORCARGO_BUILD_SECONDS=1\n{BUILD}");
+        let script = format!(
+            "docker() {{ printf '%s\\000' \"$@\"; }}\nORCARGO_BUILD_SECONDS=1\n{CLOCK}{BUILD}"
+        );
         let output = crate::machine::program("sh")
             .args(["-c", &script])
             .envs(
@@ -1022,6 +1317,350 @@ mod tests {
             .windows(2)
             .any(|pair| pair == ["--file", &variable("ORCARGO_BUILD_FILE")]));
         assert!(args.windows(2).any(|pair| pair == ["--target", "web"]));
+    }
+
+    #[test]
+    fn railpack_builds_the_four_supported_kinds() {
+        let folder = Folder::new("railpack-kinds");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        for (provider, package, version, start, found) in [
+            (
+                "node",
+                "node",
+                "26.15.1",
+                "npm run start",
+                "Node.js 26.15.1, started with `npm run start`",
+            ),
+            (
+                "python",
+                "python",
+                "3.13.2",
+                "python main.py",
+                "Python 3.13.2, started with `python main.py`",
+            ),
+            (
+                "golang",
+                "go",
+                "1.26.0",
+                "./out",
+                "Go 1.26.0, started with `./out`",
+            ),
+            (
+                "staticfile",
+                "caddy",
+                "2.10.0",
+                "caddy run --config /Caddyfile 2>&1",
+                "a static site, served on port 80",
+            ),
+        ] {
+            let machine = Pretend {
+                planning: Some(Planning::app(provider, package, version, Some(start))),
+                ..Pretend::new(&folder.0)
+            };
+            let mut person = listener();
+            folder.run(&machine, &mut person).unwrap();
+            assert!(person.said.contains(&format!(
+                "No Dockerfile: Orcargo builds this with Railpack 0.46.2. Found: {found}."
+            )));
+            let calls = machine.args.borrow();
+            let create = calls
+                .iter()
+                .find(|args| args.first().is_some_and(|arg| arg == "create"))
+                .unwrap();
+            assert_eq!(
+                create[4..7],
+                [
+                    "--label",
+                    &format!("{}={{}}", code_file::LABEL),
+                    "orcargo-code/abc-start:2"
+                ]
+            );
+            let command = if provider == "staticfile" {
+                vec![format!("exec {start}")]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(create[7..], command);
+            assert!(calls.iter().any(|args| args
+                == &[
+                    "image",
+                    "tag",
+                    "orcargo-code/abc-start:2",
+                    "orcargo-code/abc:2"
+                ]));
+            assert_railpack_clean(&folder, &machine);
+        }
+    }
+
+    #[test]
+    fn railpack_commits_the_exact_label_port_and_start_even_when_no_start_was_found() {
+        const START: &str = r#"printf '%s' "$PORT" '\name'; exec ./run "a'b" '\${x}'"#;
+        let folder = Folder::new("railpack-start");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        std::fs::write(
+            folder.0.join("code").join(code_file::FILE),
+            format!(
+                "version: 1\nport: 3000\nstart: {}",
+                serde_json::json!(START)
+            ),
+        )
+        .unwrap();
+        for planned in [None, Some("caddy run --config /Caddyfile 2>&1")] {
+            let machine = Pretend {
+                planning: Some(Planning::app("staticfile", "caddy", "2.10.0", planned)),
+                ..Pretend::new(&folder.0)
+            };
+            let mut person = listener();
+            folder.run(&machine, &mut person).unwrap();
+            assert!(person.said.iter().any(
+                |line| line.contains("Found: a static site, using start from orcargo.app.yaml")
+            ));
+            assert!(!person
+                .said
+                .iter()
+                .any(|line| line.contains("caddy run") || line.contains(START)));
+            let expected = format!(
+                "{}={}",
+                code_file::LABEL,
+                serde_json::json!({"port": 3000, "start": START})
+            );
+            let calls = machine.args.borrow();
+            let create = calls
+                .iter()
+                .find(|args| args.first().is_some_and(|arg| arg == "create"))
+                .unwrap();
+            let name = &create[3];
+            assert_eq!(
+                create[4..],
+                [
+                    "--label",
+                    &expected,
+                    "--env",
+                    "PORT=3000",
+                    "orcargo-code/abc-start:2",
+                    START
+                ]
+            );
+            assert!(calls
+                .iter()
+                .any(|args| args == &["commit", name, "orcargo-code/abc-start:2"]));
+            assert!(calls.iter().any(|args| args == &["rm", "-v", name]));
+            assert_railpack_clean(&folder, &machine);
+        }
+    }
+
+    #[test]
+    fn railpack_passes_the_recipe_on_stdin_and_the_plan_to_the_frontend() {
+        let folder = Folder::new("railpack-args");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        let machine = Pretend {
+            planning: Some(Planning::app(
+                "node",
+                "node",
+                "26.15.1",
+                Some("npm run start"),
+            )),
+            ..Pretend::new(&folder.0)
+        };
+        folder.run(&machine, &mut listener()).unwrap();
+        let variables = machine.variables.borrow();
+        let inspect = |command: &str, copy_stdin: &str| {
+            let script = format!(
+                "docker() {{ {copy_stdin} printf '%s\\000' \"$@\"; }}\nORCARGO_BUILD_SECONDS=1\n{CLOCK}{command}"
+            );
+            let output = crate::machine::program("sh")
+                .args(["-c", &script])
+                .envs(variables.iter().map(|(key, value)| (key, value)))
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            (
+                String::from_utf8(output.stdout).unwrap(),
+                String::from_utf8(output.stderr).unwrap(),
+            )
+        };
+        let (args, recipe) = inspect(PLAN_BUILD, "cat >&2;");
+        assert!(args.starts_with("buildx\0build\0--builder\0orcargo-build\0--no-cache\0--progress=plain\0--output\0type=local,dest="));
+        assert!(args.contains("/build-2-railpack/out\0--file\0-\0"));
+        assert!(args.ends_with("/build-2\0"));
+        assert_eq!(recipe.trim(), railpack::recipe().trim());
+        assert!(recipe.contains("railpack prepare /orcargo-app --plan-out /out/plan.json --info-out /out/info.json; echo $?"));
+        let (args, _) = inspect(RAILPACK_BUILD, "");
+        assert!(args.starts_with("buildx\0build\0--builder\0orcargo-build\0--load\0--provenance=false\0--progress=plain\0--tag\0orcargo-code/abc-start:2\0"));
+        assert!(args.contains(&format!(
+            "--build-arg\0BUILDKIT_SYNTAX={}\0--build-arg\0cache-key=orcargo-code/abc\0",
+            railpack::FRONTEND
+        )));
+        assert!(args.contains("/build-2-railpack/out/plan.json\0"));
+        assert!(args.ends_with("/build-2\0"));
+        assert!(!args.contains("--label"));
+    }
+
+    fn assert_railpack_clean(folder: &Folder, machine: &Pretend) {
+        let history = history::folder(&folder.stack());
+        assert!(!history.join("build-2").exists());
+        assert!(!history.join("build-2-railpack").exists());
+        assert_eq!(
+            machine
+                .ran
+                .borrow()
+                .iter()
+                .filter(|line| *line == "docker buildx stop orcargo-build")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejected_plans_are_cleaned_up_before_the_image_build() {
+        let folder = Folder::new("railpack-rejected");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        for (exit, info, plan, expected) in [
+            (
+                "1",
+                Some(r#"{"detectedProviders":["php"],"success":false}"#),
+                None,
+                "Orcargo found PHP",
+            ),
+            ("1", Some(r#"{"success":false}"#), None, "found no app"),
+            (
+                "0",
+                Some(r#"{"detectedProviders":["node"],"success":true}"#),
+                Some(r#"{"deploy":{}}"#),
+                "set `start` in `orcargo.app.yaml`",
+            ),
+            ("75", None, None, "try again"),
+            (
+                "1",
+                Some(
+                    r#"{"detectedProviders":["node"],"logs":[{"Level":"error","Msg":"bad settings"}]}"#,
+                ),
+                None,
+                "could not plan the app: bad settings",
+            ),
+            ("0", None, None, "cannot read Railpack's info.json"),
+            ("137", None, None, "more than 4 GB of memory"),
+        ] {
+            let machine = Pretend {
+                planning: Some(Planning {
+                    exit,
+                    info: info.map(str::to_owned),
+                    plan: plan.map(str::to_owned),
+                    step: (&[], true),
+                }),
+                ..Pretend::new(&folder.0)
+            };
+            let error = folder.run(&machine, &mut listener()).unwrap_err();
+            if exit == "137" {
+                assert!(matches!(
+                    error,
+                    BuildError::OutOfMemory(Bytes(4_000_000_000))
+                ));
+            } else {
+                assert!(error.to_string().contains(expected), "{error}");
+            }
+            assert!(!machine
+                .ran
+                .borrow()
+                .iter()
+                .any(|line| line.starts_with("build ")));
+            assert_railpack_clean(&folder, &machine);
+        }
+    }
+
+    #[test]
+    fn railpack_cleans_up_after_timeouts_stops_and_image_failures() {
+        let folder = Folder::new("railpack-stopped");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        for (step, stop_at, build, fail, bad_label, staged) in [
+            (
+                (&[TOO_LONG][..], false),
+                None,
+                (&[][..], true),
+                None,
+                false,
+                false,
+            ),
+            (
+                (&["exit code: 137"][..], false),
+                None,
+                (&[][..], true),
+                None,
+                false,
+                false,
+            ),
+            (
+                (&["plan stopped"][..], true),
+                Some("plan stopped"),
+                (&[][..], true),
+                None,
+                false,
+                false,
+            ),
+            (
+                (&[][..], true),
+                Some("build stopped"),
+                (&["build stopped"][..], true),
+                None,
+                false,
+                true,
+            ),
+            (
+                (&[][..], true),
+                None,
+                (&["build failed"][..], false),
+                None,
+                false,
+                true,
+            ),
+            (
+                (&[][..], true),
+                None,
+                (&[][..], true),
+                Some("commit"),
+                false,
+                true,
+            ),
+            ((&[][..], true), None, (&[][..], true), None, true, true),
+        ] {
+            let mut planning = Planning::app("node", "node", "26.15.1", Some("npm run start"));
+            planning.step = step;
+            let machine = Pretend {
+                planning: Some(planning),
+                build,
+                fail,
+                bad_label,
+                ..Pretend::new(&folder.0)
+            };
+            let mut person = Listener {
+                stop_at,
+                ..listener()
+            };
+            let error = folder.run(&machine, &mut person).unwrap_err();
+            if stop_at.is_some() {
+                assert!(matches!(error, BuildError::Stopped), "{error}");
+            } else if step.0 == [TOO_LONG] {
+                assert!(matches!(error, BuildError::TooLong), "{error}");
+            } else if step.0 == ["exit code: 137"] {
+                assert!(matches!(error, BuildError::OutOfMemory(_)), "{error}");
+            }
+            let calls = machine.ran.borrow();
+            assert_eq!(
+                calls
+                    .iter()
+                    .any(|line| line == "docker image rm --no-prune orcargo-code/abc-start:2"),
+                staged
+            );
+            assert!(!calls
+                .iter()
+                .any(|line| line.starts_with("docker image tag ")));
+            if fail.is_some() || bad_label {
+                assert!(calls
+                    .iter()
+                    .any(|line| line.starts_with("docker rm -v orcargo-start-")));
+            }
+            assert_railpack_clean(&folder, &machine);
+        }
     }
 
     #[test]
@@ -1104,12 +1743,16 @@ mod tests {
         let mut person = listener();
         person.stops = true;
         assert!(matches!(
-            finish_start(
+            publish_staged(
                 &machine,
                 "orcargo-code/abc-start:2",
                 "orcargo-code/abc:2",
-                &file.runtime.start.unwrap(),
-                &mut person
+                &mut person,
+                || set_start(
+                    &machine,
+                    "orcargo-code/abc-start:2",
+                    &file.runtime.start.unwrap()
+                )
             ),
             Err(BuildError::Stopped)
         ));

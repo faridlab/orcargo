@@ -166,7 +166,7 @@ enum Command {
         #[command(flatten)]
         options: Act,
     },
-    /// Make an app from the code in a folder or on a Git server: build its Dockerfile here and start it
+    /// Build and start an app from a folder or Git server, using its Dockerfile or Railpack
     Create(build_command::Create),
     /// Build a new version of an app made with `create`. What runs is not touched
     Build(build_command::Build),

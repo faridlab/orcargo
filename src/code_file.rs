@@ -75,9 +75,14 @@ struct Target(String);
 pub(crate) struct Start(Before);
 
 impl Start {
+    /// The command as written in the code settings.
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     /// The exact arguments in exec-form CMD.
     pub(crate) fn args(&self) -> [&str; 3] {
-        ["sh", "-c", self.0.as_str()]
+        ["sh", "-c", self.as_str()]
     }
 
     /// The Dockerfile instruction Docker commit uses. Exec form leaves shell expansion to sh.
@@ -106,6 +111,11 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    /// The listening port supplied with the code.
+    pub(crate) fn port(&self) -> Option<u16> {
+        self.port.as_ref().map(|port| port.0.get())
+    }
+
     /// Reads the answers from the value of the image label.
     pub(crate) fn from_label(label: &str) -> Option<Self> {
         let answers = serde_json::from_str::<Map<String, Value>>(label).ok()?;
@@ -114,7 +124,7 @@ impl Runtime {
         }
         let runtime: Self = serde_json::from_str(label).ok()?;
         if let Some(health) = &runtime.health {
-            if runtime.port.as_ref().map(|port| port.0.get()) != Some(health.port()) {
+            if runtime.port() != Some(health.port()) {
                 return None;
             }
         }

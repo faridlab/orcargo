@@ -262,6 +262,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn code_without_a_dockerfile_can_be_at_the_top_or_in_the_only_folder() {
+        let top = Folder::new("static-top");
+        let code = top.open(&zipped(&[("index.html", "x")])).unwrap();
+        assert_eq!(code, top.0.join("to"));
+        assert!(code.join("index.html").is_file());
+
+        let wrapped = Folder::new("static-wrapped");
+        let code = wrapped.open(&zipped(&[("site/index.html", "x")])).unwrap();
+        assert_eq!(code, wrapped.0.join("to/site"));
+    }
+
+    #[test]
     fn a_name_cannot_lead_out() {
         for name in ["../out", "a/../../out"] {
             let folder = Folder::new("out");

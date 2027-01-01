@@ -26,7 +26,7 @@ ready, how the stack is doing, and brings it safely to another version.
 | `orcargo copies init`, `send`, `list`, `fetch` | Every good backup also in S3 storage, sealed with a passphrase, and getting one back | Adds copies there; `fetch` writes over nothing |
 | `orcargo restore-drill` | Prove that the newest backup can be put back: restore it into a copy beside the stack, and look at it | A copy in Docker, removed after |
 | `orcargo update <version>` | Check, back up, migrate, start, and wait until the new version is healthy | Yes |
-| `orcargo create <name> <folder>` | An app of the panel from the code in a folder, or on a Git server with `--git <address>`: build its Dockerfile with a limit on memory and time, and start it. `--data`, `--before` and `--health` make its new versions safe | A new app |
+| `orcargo create <name> <folder>` | An app of the panel from the code in a folder, or on a Git server with `--git <address>`: build with a Dockerfile or Railpack within memory and time limits, then start it. `--data`, `--before` and `--health` make its new versions safe | A new app |
 | `orcargo build <app> <folder>` | Build a new version of such an app; `orcargo update` starts it, and goes back by itself when it fails | A new image; with a new `--data` the app is started again |
 | `orcargo follow <app> [on\|off]` | Whether new commits of an app from a Git server go live by themselves, and switching that | Only the choice |
 | `orcargo webhook <app> [on\|off]` | The address where the Git server says that there is a new commit, so that it goes live within seconds. It needs a public gateway | Only the address and its secret |

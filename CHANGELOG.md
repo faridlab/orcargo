@@ -7,6 +7,8 @@ break something, and says so here.
 
 **New:**
 
+- Build Node.js, Python, Go and static sites [without a Dockerfile](docs/apps.md#apps-without-a-dockerfile). Orcargo uses Railpack and shows what it found. A Dockerfile takes precedence.
+
 - Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](docs/apps.md#settings-that-travel-with-the-code).
   Each version carries its own answers. Where the code gives a health page or a command before a start, it wins over the owner's answer.
   The app's page shows which answers come from the code and which of yours they override.

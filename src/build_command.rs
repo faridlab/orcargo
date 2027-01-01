@@ -26,7 +26,7 @@ use crate::{changed, Terminal};
 
 #[derive(Args)]
 struct Code {
-    /// The folder with the code and its Dockerfile; the current one when it is not given
+    /// The folder with the code; the current one when it is not given
     #[arg(conflicts_with = "git")]
     folder: Option<PathBuf>,
     /// Take the code from this Git server from now on, such as `git@host:team/app.git` or `https://host/team/app.git`

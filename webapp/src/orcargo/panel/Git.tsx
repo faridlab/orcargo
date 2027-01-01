@@ -84,7 +84,7 @@ export function GitFields({ git, first }: { git: ReturnType<typeof useGit>; firs
         label="Address of the repository"
         value={git.address}
         onChange={(event) => git.setAddress(event.target.value)}
-        hint="Such as git@git.example.com:team/blog.git or https://git.example.com/team/blog.git. The Dockerfile is at the top of the repository."
+        hint="Such as git@git.example.com:team/blog.git or https://git.example.com/team/blog.git. Without a Dockerfile, Orcargo builds Node.js, Python, Go and static sites."
         maxLength={1000}
         required
         data-first={first}
