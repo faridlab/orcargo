@@ -579,7 +579,19 @@ fn look_until<M: Machine>(
         None => return None,
     };
     let back_up = || job::scheduled_backup(&ready.stack, &ready.machine, launch);
-    let new_commits = || follow::look(&ready.stack, &ready.machine, launch);
+    let new_commits = || match &apps.accounts {
+        Some(accounts) => follow::look_with(&ready.stack, &ready.machine, launch, |source| {
+            accounts
+                .renew_github(
+                    &ready.stack,
+                    source,
+                    &ready.machine,
+                    crate::github::Need::Look,
+                )
+                .map_err(|error| error.to_string())
+        }),
+        None => follow::look(&ready.stack, &ready.machine, launch),
+    };
     let mut watcher = watcher.names_in(data.to_owned()).backing_up(&back_up);
     if site.managed {
         watcher = watcher.following(&new_commits);

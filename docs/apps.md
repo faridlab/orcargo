@@ -108,6 +108,20 @@ changes: Orcargo has no backup of that. When going back fails too, Orcargo stops
   number of archives to keep, and a last backup when it is removed. A restore drill works for catalogue apps only.
 - An `orcargo.yaml` or `compose.yaml` of the app that you changed by hand is yours: Orcargo does not write these answers into it any more, and says so.
 
+### Connect GitHub
+
+As an owner, open **Settings** and choose **Connect GitHub**. For a repository owned by an organization, enter the
+organization name and use a GitHub account that can register an App for it. Install the App on GitHub and choose the
+repositories Orcargo may read. The App can read their contents and metadata. It has no write permission.
+
+In **New app from code**, choose GitHub and select the repository. You can also choose a repository when changing an
+existing app's Git source. To change which repositories Orcargo can read, open the installation at GitHub and change
+its repository access. If a repository moves or changes its name, choose it again in the app's Git settings.
+
+To remove a connection, first change the Git source of every app using it or remove those apps. Then remove the
+connection from Settings and delete the App at GitHub using its settings link. Removing the connection clears the
+panel's stored App credentials. Any copied installation token expires within an hour.
+
 ### Apps without a Dockerfile
 
 Orcargo uses a Dockerfile when there is one. Otherwise, Railpack 0.46.2 checks the top of the code and shows what it found before building.

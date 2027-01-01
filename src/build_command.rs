@@ -204,6 +204,12 @@ impl Build {
                 app.stack = Some(stack);
             }
         }
+        if agreed.is_none() && self.code.folder.is_none() {
+            let stack = usable(&app)?;
+            if let Some(source) = Source::of(stack, &machine)? {
+                git::renew_for_terminal(&data, stack, &source, &machine)?;
+            }
+        }
         self.code
             .build(&data, &app, &version(&machine)?, agreed, &mut terminal)
     }

@@ -49,6 +49,15 @@ pub enum AccessError {
     /// Somebody has this name.
     #[error("somebody has this name already")]
     NameTaken,
+    /// A Git source could not be used.
+    #[error(transparent)]
+    GitSource(#[from] crate::git::GitError),
+    /// This GitHub account is connected already.
+    #[error("this GitHub account is connected already: give its App more repositories at GitHub. If GitHub made another App just now, delete that one there")]
+    GithubConnected,
+    /// A GitHub connection still has apps.
+    #[error("this GitHub connection is used by {0}")]
+    GithubInUse(String),
     /// Nobody changes or removes themselves.
     #[error("you cannot do this to yourself")]
     Yourself,

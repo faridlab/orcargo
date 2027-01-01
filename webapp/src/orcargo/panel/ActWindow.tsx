@@ -8,6 +8,7 @@ export function ActWindow({
   title,
   yes,
   danger = false,
+  disabled = false,
   work,
   onClose,
   children,
@@ -15,6 +16,7 @@ export function ActWindow({
   title: string;
   yes: string;
   danger?: boolean;
+  disabled?: boolean;
   work: () => Promise<void>;
   onClose: () => void;
   children: ReactNode;
@@ -36,7 +38,7 @@ export function ActWindow({
           form="act"
           className={s.button}
           data-tone={danger ? "danger" : "main"}
-          disabled={sending.held}
+          disabled={disabled || sending.held}
         >
           {yes}
         </button>

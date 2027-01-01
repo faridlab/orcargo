@@ -13,6 +13,8 @@ mod copies;
 mod copy;
 mod folder;
 mod gateway;
+mod github;
+pub(crate) use github::GithubConnection;
 mod keys;
 mod links;
 mod people;

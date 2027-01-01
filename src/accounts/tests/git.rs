@@ -64,8 +64,7 @@ fn an_app_gets_a_key_of_its_own_and_only_the_public_half_is_told() {
     let path = format!("stacks/{}/git", made["number"]);
     let shown = world.ok("GET", &path, &ann, &Value::Null);
     let off = json!({ "state": "off", "version": null, "since": null, "why": null });
-    let git =
-        json!({ "address": CLOSED, "branch": null, "key": PUBLIC, "token": false, "follow": off });
+    let git = json!({ "address": CLOSED, "branch": null, "key": PUBLIC, "token": false, "github": null, "follow": off });
     assert_eq!(shown, json!({ "git": git }));
     assert!(kept(&world, &made["number"], "git.secret").contains("hidden"));
 

@@ -83,6 +83,11 @@ const TABLE: &[Line] = &[
     line("POST", "stacks/*/build", From(Owner, false)),
     line("GET", "stacks/*/entries", From(Owner, false)),
     line("POST", "stacks/*/entries", From(Owner, false)),
+    line("GET", "github", From(Owner, false)),
+    line("POST", "github/begin", From(Owner, false)),
+    line("POST", "github/finish", From(Owner, false)),
+    line("GET", "github/*/repositories", From(Owner, false)),
+    line("DELETE", "github/*", From(Owner, false)),
     line("POST", "git/look", From(Owner, false)),
     line("POST", "apps/git", From(Owner, false)),
     line("GET", "stacks/*/git", From(Owner, false)),
@@ -204,6 +209,9 @@ impl Cast {
     /// A body that the address takes, and the path with a number in it. `by` is the role of the one
     /// who will ask.
     fn valid(&self, line: &Line, by: Role) -> (String, String) {
+        if line.pattern.starts_with("github") {
+            return self.github(line, by);
+        }
         let spare = |role: Role| {
             let name = format!("spare.{role}");
             self.world.add(&self.owner, &name, role)
@@ -291,6 +299,33 @@ impl Cast {
             body.to_string()
         };
         (path, body)
+    }
+
+    fn github(&self, line: &Line, by: Role) -> (String, String) {
+        use super::github;
+        let member = self.of(by);
+        let path = line.pattern;
+        match path {
+            "github/begin" => (path.to_owned(), github::begin_body().to_string()),
+            "github/finish" => {
+                let begun = self
+                    .world
+                    .ok("POST", "github/begin", member, &github::begin_body());
+                github::conversion(&self.world);
+                (path.to_owned(), github::finish_body(&begun).to_string())
+            }
+            "github/*/repositories" | "github/*" => {
+                let connected = github::connect(&self.world, member);
+                if line.method == "GET" {
+                    github::answers(&self.world, [(200, json!([]))]);
+                }
+                (
+                    path.replace('*', &connected["number"].to_string()),
+                    String::new(),
+                )
+            }
+            _ => (path.to_owned(), String::new()),
+        }
     }
 }
 

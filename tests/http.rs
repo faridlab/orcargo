@@ -236,7 +236,7 @@ fn answer(stream: &mut TcpStream) -> Option<Answer> {
     let head = head.to_ascii_lowercase();
     for line in [
         "cache-control: no-store",
-        "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action https://github.com; frame-ancestors 'none'",
         "x-content-type-options: nosniff",
         "referrer-policy: no-referrer",
         "connection: close",
@@ -567,6 +567,25 @@ fn a_change_must_come_from_our_page_or_a_program() {
         "",
     );
     assert_eq!(look.status, 200);
+}
+
+#[test]
+fn the_page_opens_when_github_sends_somebody_back() {
+    let page = Page::start("github-callback");
+    let headers = [
+        "Host: 127.0.0.1:9000",
+        "Sec-Fetch-Site: cross-site",
+        "Sec-Fetch-Mode: navigate",
+        "Sec-Fetch-Dest: document",
+    ];
+    for target in [
+        "GET /?code=invented-code&state=invented-state",
+        "GET /?github=installed&installation_id=1",
+    ] {
+        let reply = page.ask(target, &headers, "");
+        assert_eq!(reply.status, 200);
+        assert!(!reply.body.contains("invented-code"));
+    }
 }
 
 /// Whether the server still holds the other end of a connection.

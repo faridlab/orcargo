@@ -91,6 +91,10 @@ what! {
     AppVariable = "app_variable",
     /// Where an app takes its code from was set.
     GitSet = "git_set",
+    /// A GitHub account was connected.
+    GithubConnected = "github_connected",
+    /// A GitHub connection was removed.
+    GithubRemoved = "github_removed",
     /// Whether new commits of an app go live by themselves was chosen.
     Follow = "follow",
     /// An app was given a webhook, or its webhook another secret, or it was taken away.

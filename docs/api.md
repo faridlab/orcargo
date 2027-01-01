@@ -552,6 +552,67 @@ before files outside that folder go, and only an owner can answer that. See [wha
 {"id":3}
 ```
 
+### `GET github`
+
+An owner sees the connected GitHub accounts and the apps using each. This reads the panel's records.
+
+```json answer
+{"connections":[]}
+```
+
+```json answer
+{"connections":[{"number":1,"account":"team","organization":true,"app":"orcargo-3f9a2c","install":"https://github.com/apps/orcargo-3f9a2c/installations/new","settings":"https://github.com/organizations/team/settings/apps/orcargo-3f9a2c","since":1800000000,"apps":["blog"]}]}
+```
+
+### `POST github/begin`
+
+A confirmed owner begins registering an App. Use `null` for a personal account and the panel's own origin as shown in
+the browser. Post `manifest` as a form field to `action` in the same tab.
+
+```json request
+{"organization":"team","origin":"http://127.0.0.1:7420"}
+```
+
+```json answer
+{"action":"https://github.com/organizations/team/settings/apps/new?state=invented","manifest":"{}"}
+```
+
+### `POST github/finish`
+
+A confirmed owner sends the code and state that GitHub returned to the panel page. The state lasts an hour and can be
+used once, from the same sign-in. A missing or wrong state or an account already connected gives `409`. Open `install`
+at GitHub and choose repositories for the App.
+
+```json request
+{"code":"invented-code","state":"invented"}
+```
+
+```json answer
+{"number":1,"account":"team","install":"https://github.com/apps/orcargo-3f9a2c/installations/new"}
+```
+
+### `GET github/<id>/repositories`
+
+An owner sees up to 1,000 readable repositories, newest push first. `pushed` is seconds since 1970 or `null`.
+`more` indicates more results. An App with no active installation has `installed: false`.
+
+```json answer
+{"installed":true,"repositories":[{"id":123,"name":"team/blog","private":true,"branch":"main","pushed":1800000000}],"more":false}
+```
+
+```json answer
+{"installed":false,"repositories":[],"more":false}
+```
+
+### `DELETE github/<id>`
+
+A confirmed owner removes a connection. If apps use it, the response is `409` and names them.
+The activity records `github_connected` and `github_removed` with the GitHub account name.
+
+```json answer
+{}
+```
+
 ### `POST git/look`
 
 A confirmed owner asks a Git server for its key, before anything is made. An address with SSH gives the key to compare with what the owner of the
@@ -584,30 +645,51 @@ first build. It is `null` when there is none to add. No address ever answers wit
 {"name":"notes","git":{"address":"git@git.example.com:team/blog.git","branch":"main","token":null,"fingerprint":"SHA256:invented"},"follow":true}
 ```
 
+A connected GitHub repository uses its connection and repository numbers. It takes an optional branch. Mixing these
+fields with a Git address, token or fingerprint gives `400`.
+
+```json request
+{"name":"blog","git":{"github":{"connection":1,"repository":123},"branch":null}}
+```
+
 ```json answer
 {"number":3,"key":"ssh-ed25519 AAAA… orcargo"}
+```
+
+```json answer
+{"number":3,"key":null}
 ```
 
 ### `GET stacks/<id>/git`
 
 Where an app takes its code from, for an owner. `git` is `null` for an app from a zip file or a folder. `token` says whether the app has
-one. `409` for an app that was not made from code.
+one. For a GitHub source `token` is false and `github` names the connection and account. Other Git sources have
+`github: null`. `409` for an app that was not made from code.
 
 `follow` says whether new commits go live by themselves. It is `null` when that cannot be read; none does then. `state` is `off`, `on`, `not_yet` (a
 person starts the first version), `paused` (somebody went back to `version`, at `since`) or `waits` (`why` says what has to end first).
 
 ```json answer
-{"git":{"address":"git@git.example.com:team/blog.git","branch":"main","key":"ssh-ed25519 AAAA… orcargo","token":false,
+{"git":{"address":"git@git.example.com:team/blog.git","branch":"main","key":"ssh-ed25519 AAAA… orcargo","token":false,"github":null,
   "follow":{"state":"not_yet","version":null,"since":null,"why":null}}}
+```
+
+```json answer
+{"git":{"address":"https://github.com/team/blog.git","branch":null,"key":null,"token":false,"github":{"connection":1,"account":"team"},
+  "follow":{"state":"off","version":null,"since":null,"why":null}}}
 ```
 
 ### `POST stacks/<id>/git`
 
 A confirmed owner sets another address or branch, or gives a new token, also for an app that was made from a zip file. The fields are those of
-`POST apps/git`. For the same address the key stays, and the token too when none is given. `key` is there only when it is a new one.
+`POST apps/git`. For the same manually entered address the key stays, and the token too when none is given. `key` is there only when it is a new one.
 
 ```json request
 {"address":"git@git.example.com:team/blog.git","branch":"main","token":null,"fingerprint":"SHA256:invented"}
+```
+
+```json request
+{"github":{"connection":1,"repository":123},"branch":null}
 ```
 
 ```json answer

@@ -9,6 +9,7 @@
 mod api;
 mod assets;
 mod entry;
+pub(crate) use entry::panel_origin;
 mod key;
 mod rules;
 mod server;

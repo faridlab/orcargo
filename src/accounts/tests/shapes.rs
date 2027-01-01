@@ -252,6 +252,68 @@ impl Page {
         }
     }
 
+    fn github(&mut self, ann: &Member) {
+        use super::github;
+        let null = Value::Null;
+        self.of("GET github", "github", ann, &null);
+        let begun = self.of(
+            "POST github/begin",
+            "github/begin",
+            ann,
+            &github::begin_body(),
+        );
+        github::conversion(&self.world);
+        let connected = self.of(
+            "POST github/finish",
+            "github/finish",
+            ann,
+            &github::finish_body(&begun),
+        );
+        let number = &connected["number"];
+        let repositories = format!("github/{number}/repositories");
+        github::answers(
+            &self.world,
+            [
+                (200, github::installations()),
+                (201, github::grant()),
+                (
+                    200,
+                    json!({"total_count":1,"repositories":[github::repository()]}),
+                ),
+                (200, json!([])),
+            ],
+        );
+        self.of("GET github/<id>/repositories", &repositories, ann, &null);
+        self.of("GET github/<id>/repositories", &repositories, ann, &null);
+        let place = json!({"github":{"connection":number,"repository":123},"branch":null});
+        github::answers(
+            &self.world,
+            [(200, github::installations()), (201, github::grant())],
+        );
+        let made = self.of(
+            "POST apps/git",
+            "apps/git",
+            ann,
+            &json!({"name":"journal","git":place}),
+        );
+        let path = format!("stacks/{}/git", made["number"]);
+        self.of("GET stacks/<id>/git", &path, ann, &null);
+        self.of("GET github", "github", ann, &null);
+        github::answers(
+            &self.world,
+            [(200, github::installations()), (201, github::grant())],
+        );
+        self.of("POST stacks/<id>/git", &path, ann, &place);
+        self.world
+            .ok("POST", &path, ann, &json!({"address":super::git::OPEN}));
+        self.of(
+            "DELETE github/<id>",
+            &format!("github/{number}"),
+            ann,
+            &null,
+        );
+    }
+
     /// The storage for the copies: set, read, sent to and removed.
     fn copies(&mut self, ann: &Member) {
         let null = Value::Null;
@@ -310,6 +372,7 @@ fn the_page_of_the_api_shows_what_is_taken_and_answered() {
     let edit = json!({ "entries": entries, "was": entries });
     page.of("POST stacks/<id>/entries", &path, &ann, &edit);
     page.git(&ann);
+    page.github(&ann);
     let path = format!("stacks/{}/variables", app["number"]);
     page.of(
         "POST stacks/<id>/variables",
