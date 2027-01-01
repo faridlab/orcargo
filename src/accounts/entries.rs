@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{bad, nothing, read, session, text, Request};
 use super::Accounts;
-use crate::code_app::{Entries, EntryError};
+use crate::code_app::{Before, Entries, EntryError, HealthPage};
+use crate::code_file::Start;
 use crate::machine::Machine;
 use crate::panel::{refuse, Panel, Refusal};
 use crate::store::{AccessError, Number};
@@ -39,6 +40,15 @@ struct Shown {
     now: Answers,
     /// What a move of the data was bringing when it was cut off. Nothing starts the app until it is sent again.
     moving: Option<Answers>,
+    /// The answers of the version named in the env file, when they could be read.
+    code: Option<CodeAnswers>,
+}
+
+#[derive(Serialize)]
+struct CodeAnswers {
+    start: Option<Start>,
+    before: Option<Before>,
+    health: Option<HealthPage>,
 }
 
 impl TryFrom<Answers> for Entries {
@@ -90,9 +100,18 @@ impl Accounts {
         let stack = self.app_of_code(number)?;
         let machine = self.messenger.as_ref();
         let now = update::entries(&stack, machine).map_err(|error| unread(&error))?;
+        let code = match update::code_for_version(&stack, machine, None) {
+            Ok(Some((_, runtime))) => Some(CodeAnswers {
+                start: runtime.start,
+                before: runtime.before,
+                health: runtime.health,
+            }),
+            Ok(None) | Err(_) => None,
+        };
         text(&Shown {
             now: now.into(),
             moving: update::moving_to(&stack, machine).map(Into::into),
+            code,
         })
     }
 

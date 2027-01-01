@@ -260,7 +260,7 @@ the list of stacks; a page of folders has no addresses.
 | `POST uploads` | owner | no | Send a zip file with the code of an app, at most 200 MB. The only address that takes no JSON |
 | `POST apps/code` | owner | no | Make an app of that file: build it and start it. Requires a fresh confirmation |
 | `POST stacks/<id>/build` | owner | no | Build a new version of an app from a sent file or from its Git server, and update to it. Requires a fresh confirmation |
-| `GET stacks/<id>/entries` | owner | no | Where an app from code keeps its data, what runs before a start, and its health page |
+| `GET stacks/<id>/entries` | owner | no | The owner's data folder, command before a start and health page, plus the code's start command, command before a start and health page for the version named in the env file. The code's answers win where given. If they could not be read, the owner's answers are still returned |
 | `POST stacks/<id>/entries` | owner | no | Set that, and move the data into a volume when the folder is a new one. The command runs in the container of the app only. Only an owner answers its question. Requires a fresh confirmation |
 | `POST git/look` | owner | no | Ask a Git server for the key it shows. Requires a fresh confirmation, because this machine connects to that server |
 | `POST apps/git` | owner | no | Make an app whose code is on a Git server. Requires a fresh confirmation |

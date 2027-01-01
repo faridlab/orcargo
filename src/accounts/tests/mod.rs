@@ -48,6 +48,9 @@ const OTHER: &str = "another long password";
 /// What happens once, the next time a machine is asked for the time.
 type Meanwhile = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
+/// What Docker says about the image label, or nothing when the image is gone.
+type ImageLabel = Arc<Mutex<Option<&'static str>>>;
+
 /// A machine on which every program says nothing and succeeds.
 #[derive(Default)]
 struct Pretend(Meanwhile);
@@ -179,14 +182,16 @@ impl Default for Restic {
 struct Messenger {
     telegram: Arc<Telegram>,
     restic: Arc<Restic>,
+    image_label: ImageLabel,
     files: Local,
 }
 
 impl Messenger {
-    fn new(telegram: Arc<Telegram>, restic: Arc<Restic>) -> Self {
+    fn new(telegram: Arc<Telegram>, restic: Arc<Restic>, image_label: ImageLabel) -> Self {
         Self {
             telegram,
             restic,
+            image_label,
             files: Local::new(PathBuf::from("/")),
         }
     }
@@ -196,6 +201,14 @@ impl Machine for Messenger {
     fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<Output, RunError> {
         assert_eq!(program, "docker", "a secret would be in the arguments");
         self.restic.calls.lock().unwrap().push(args.join(" "));
+        if args.starts_with(&["image", "inspect"]) {
+            let label = *self.image_label.lock().unwrap();
+            return Ok(Output {
+                success: label.is_some(),
+                stdout: label.unwrap_or_default().to_owned(),
+                stderr: String::new(),
+            });
+        }
         // The container with Git: the key of a server, and a new key.
         let git = [("ssh-keyscan", git::SCAN), ("-f /secret/key", git::KEY)];
         for (word, says) in git {
@@ -474,6 +487,7 @@ struct World {
     telegram: Arc<Telegram>,
     /// Where the copies of the panel go.
     restic: Arc<Restic>,
+    image_label: ImageLabel,
     folder: Folder,
 }
 
@@ -490,7 +504,8 @@ impl World {
         let data = folder.data();
         let telegram = Arc::<Telegram>::default();
         let restic = Arc::<Restic>::default();
-        let messenger = Messenger::new(telegram.clone(), restic.clone());
+        let image_label = ImageLabel::default();
+        let messenger = Messenger::new(telegram.clone(), restic.clone(), image_label.clone());
         let (server, accounts) = Server::start(
             &folder,
             |port| {
@@ -506,6 +521,7 @@ impl World {
             clock,
             telegram,
             restic,
+            image_label,
             folder,
         }
     }

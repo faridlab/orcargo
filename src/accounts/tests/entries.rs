@@ -38,6 +38,7 @@ fn an_app_is_made_with_its_answers_and_changes_them_in_a_change_of_its_own() {
     let shown = world.ok("GET", &path, &ann, &Value::Null);
     let mut wanted = entries.clone();
     wanted["moving"] = Value::Null;
+    wanted["code"] = Value::Null;
     assert_eq!(shown, wanted);
     let compose = std::fs::read_to_string(folder.join("compose.yaml")).unwrap();
     assert!(compose.contains("data:/data"), "{compose}");
@@ -54,6 +55,48 @@ fn an_app_is_made_with_its_answers_and_changes_them_in_a_change_of_its_own() {
         .read(begun["id"].as_u64().unwrap())
         .unwrap();
     assert_eq!(job.title, "Set data folder, command and health page");
+}
+
+#[test]
+fn the_owner_sees_the_answers_of_the_version_named_in_the_env_file() {
+    let world = World::empty();
+    let ann = world.owner("ann");
+    let owner = json!({ "data": "/data", "before": "./prepare", "health": "8000/ready" });
+    let (path, folder) = app(&world, &ann, &owner);
+    let env = folder.join(".env");
+    std::fs::write(&env, "APP_IMAGE=orcargo-code/abc\nAPP_VERSION=next-test\n").unwrap();
+
+    let none = json!({ "start": null, "before": null, "health": null });
+    for (label, code) in [
+        (
+            r#""{\"start\":\"./serve\",\"before\":\"./migrate\",\"port\":3000,\"health\":\"3000/health\"}""#,
+            json!({ "start": "./serve", "before": "./migrate", "health": "3000/health" }),
+        ),
+        (r#""{}""#, none.clone()),
+        ("", none),
+        (r#""{broken""#, Value::Null),
+    ] {
+        *world.image_label.lock().unwrap() = Some(label);
+        let mut wanted = owner.clone();
+        wanted["moving"] = Value::Null;
+        wanted["code"] = code;
+        assert_eq!(world.ok("GET", &path, &ann, &Value::Null), wanted);
+    }
+    std::fs::write(&env, "APP_IMAGE=orcargo-code/abc\n").unwrap();
+    let mut wanted = owner;
+    wanted["moving"] = Value::Null;
+    wanted["code"] = Value::Null;
+    assert_eq!(world.ok("GET", &path, &ann, &Value::Null), wanted);
+
+    let calls = world.restic.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("image inspect ")
+                && call.ends_with(" orcargo-code/abc:next-test"))
+            .count(),
+        4
+    );
 }
 
 #[test]

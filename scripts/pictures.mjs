@@ -244,7 +244,13 @@ Object.assign(answers, {
   },
   "GET stacks/6/restore-points": points(site.version, [3.4 * HOUR, 12e6, "20261229-164210"]),
   "GET stacks/6/backups": { archives: 3, bytes: 0.04 * GB, unfinished: 0, unfinished_bytes: 0, keep: null, least: 2, most: 1000, times: [], next: null },
-  "GET stacks/6/entries": { data: "/data", before: "./migrate", health: "3000/health", moving: null },
+  "GET stacks/6/entries": {
+    data: "/data",
+    before: "./migrate",
+    health: "3000/health",
+    moving: null,
+    code: { start: null, before: null, health: null },
+  },
   "GET stacks/6/git": {
     git: {
       address: "git@git.example.com:team/site.git", branch: null, token: false, key: `ssh-ed25519 ${"Example".repeat(9)} orcargo`,

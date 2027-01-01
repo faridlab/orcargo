@@ -9,6 +9,7 @@ break something, and says so here.
 
 - Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](docs/apps.md#settings-that-travel-with-the-code).
   Each version carries its own answers. Where the code gives a health page or a command before a start, it wins over the owner's answer.
+  The app's page shows which answers come from the code and which of yours they override.
 
 ## [0.19.0] - 2027-01-01
 
