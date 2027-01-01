@@ -1272,6 +1272,25 @@ h1.brand {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.serviceWhy {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.serviceLines {
+  max-height: 240px;
+  overflow: auto;
+}
+/* Where the mark stands beside the words, the reason stands under them. */
+@container (min-width: 641px) {
+  .row > .serviceWhy {
+    padding-left: 148px;
+  }
+}
 /* Why a stack cannot be used: often a long path, and a few lines of a settings file. */
 .why {
   white-space: pre-wrap;

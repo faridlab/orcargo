@@ -129,6 +129,12 @@ impl Machine for Server {
                 r#"{{"Name":"shop-app-1","Service":"app","Image":"shop:1.0","State":"{}","Status":"since a moment"}}"#,
                 self.state.get()
             ))
+        } else if line.contains("{{json .State}}") {
+            good(format!(
+                r#"{{"State":{{"Status":"{}","ExitCode":1,"OOMKilled":false,"Health":{{"Log":[{{"ExitCode":1,"Output":"operator-only output"}}]}}}},"RestartCount":{}}}"#,
+                self.state.get(),
+                self.restarts.get()
+            ))
         } else if line.contains("docker inspect") {
             good(format!("{} /shop-app-1\n", self.restarts.get()))
         } else if line.contains("df -Pk") {
@@ -274,7 +280,7 @@ fn a_stopped_service_is_told_once_and_once_more_when_it_is_over() {
     server.state.set("exited");
     server.stays_silent(&mut watcher, 1);
     let told = server.look(&mut watcher, 30);
-    assert_eq!(told, ["shop production\n🔴 app: exited: since a moment"]);
+    assert_eq!(told, ["shop production\n🔴 app: exited: since a moment; It ended with an error (exit code 1)."]);
     server.state.set("running");
     let told = server.look(&mut watcher, 30);
     assert_eq!(
@@ -360,7 +366,8 @@ fn a_service_that_keeps_restarting_is_told_although_it_runs() {
     }
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
-        told[0].contains("🔴 app: restarted 3 times or more"),
+        told[0].contains("🔴 app: restarted 3 times or more")
+            && told[0].contains("; It runs now. Docker started it again 44 times."),
         "{told:?}"
     );
     let told = server.look(&mut watcher, 30);

@@ -27,7 +27,7 @@ use crate::rules::{self, InForce, LetThrough, Reason};
 use crate::settings::Settings;
 use crate::time::utc;
 use crate::version::{self, Version, VersionError};
-use crate::{check, status, versions};
+use crate::{check, status, versions, why};
 
 mod entries;
 mod to_backup;
@@ -39,8 +39,8 @@ pub use to_backup::{restore_to, Wish};
 pub use to_version::{rollback_to, Back};
 
 /// A new version must stay good this long, so one that starts and then crashes does not pass.
-const STEADY: Duration = Duration::from_secs(10);
-const PAUSE: Duration = Duration::from_secs(2);
+pub(crate) const STEADY: Duration = Duration::from_secs(10);
+pub(crate) const PAUSE: Duration = Duration::from_secs(2);
 /// How long an earlier version that runs may take to answer that it works, where running is enough.
 const ANSWERS: Duration = Duration::from_secs(30);
 /// How often, and how far apart, a failed step has this program ask again whether Ctrl-C ended it: one second together.
@@ -252,7 +252,7 @@ struct Change<'a> {
 /// What a look at the stack says about one version.
 struct Seen {
     /// The first thing that is not good yet.
-    problem: Option<String>,
+    problem: Option<HealthProblem>,
     /// What shows that the version works.
     proof: Option<String>,
     /// The version runs and no service is in trouble, whatever the application itself answers.
@@ -260,6 +260,11 @@ struct Seen {
     /// How often Docker started the containers again; empty when that is not known. A version that crashes and is
     /// started again looks as if it runs.
     restarts: Vec<(String, u64)>,
+}
+
+enum HealthProblem {
+    Service { name: String, container: String },
+    Other(String),
 }
 
 /// What is asked of a change beyond the version. Most of it comes with a deployment from another machine.
@@ -643,8 +648,11 @@ impl<'a> Change<'a> {
                 restarts,
             } = self.seen(version);
             if crashed(&last_restarts, &restarts) {
-                problem =
-                    problem.or_else(|| Some("it crashed, and Docker started it again".to_owned()));
+                problem = problem.or_else(|| {
+                    Some(HealthProblem::Other(
+                        "it crashed, and Docker started it again".to_owned(),
+                    ))
+                });
                 runs_since = None;
             }
             last_restarts.clone_from(&restarts);
@@ -671,6 +679,7 @@ impl<'a> Change<'a> {
                 && runs_since.is_some_and(|since| waited.saturating_sub(since) >= STEADY);
             let limit = if enough { limit.min(ANSWERS) } else { limit };
             if let (Some(problem), true) = (problem, waited >= limit) {
+                let problem = self.explain_health(problem);
                 if enough {
                     self.person.show(&format!(
                         "\nNOT verified that {version} works, only that it runs: {problem}."
@@ -685,18 +694,23 @@ impl<'a> Change<'a> {
         }
     }
 
+    fn explain_health(&mut self, problem: HealthProblem) -> String {
+        match problem {
+            HealthProblem::Other(text) => text,
+            HealthProblem::Service { name, container } => {
+                let settings = probe::settings(self.stack, self.machine);
+                let why = why::of(self.machine, &container, settings.as_ref().ok());
+                for line in why.details() {
+                    self.person.show(&line);
+                }
+                format!("{name} is not well: {}", why.reason)
+            }
+        }
+    }
+
     /// Looks at the stack. What cannot be checked holds up only a change that needs a proof.
     fn seen(&self, version: &Version) -> Seen {
         let (services, findings) = status::running(self.stack, self.machine, &self.settings);
-        let service = services
-            .iter()
-            .find(|service| service.outcome > Outcome::Unknown)
-            .map(|service| {
-                format!(
-                    "{} is {}, {}",
-                    service.service, service.state, service.health
-                )
-            });
         let finding = findings
             .iter()
             .find(|finding| finding.outcome > Outcome::Unknown)
@@ -706,24 +720,35 @@ impl<'a> Change<'a> {
             service.state == "running" && version::is_in(&version, &service.version)
         });
         let proof = status::proof(&services, &findings, &version);
-        let good = runs && service.is_none();
-        let problem = service
-            .or(finding)
-            .or_else(|| (!runs).then(|| format!("no service runs version {version}")))
-            .or_else(|| {
-                (self.must_prove && proof.is_none())
-                    .then(|| "it runs, and nothing shows that it works".to_owned())
-            });
         let names: Vec<&str> = services
             .iter()
             .map(|service| service.container.as_str())
             .filter(|name| !name.is_empty())
             .collect();
+        let restarts = compose::restarts(self.machine, &names);
+        let service = services
+            .into_iter()
+            .find(|service| service.outcome > Outcome::Unknown);
+        let good = runs && service.is_none();
+        let problem = service
+            .map(|service| HealthProblem::Service {
+                name: service.service,
+                container: service.container,
+            })
+            .or_else(|| {
+                finding
+                    .or_else(|| (!runs).then(|| format!("no service runs version {version}")))
+                    .or_else(|| {
+                        (self.must_prove && proof.is_none())
+                            .then(|| "it runs, and nothing shows that it works".to_owned())
+                    })
+                    .map(HealthProblem::Other)
+            });
         Seen {
             problem,
             proof,
             runs: good,
-            restarts: compose::restarts(self.machine, &names),
+            restarts,
         }
     }
 

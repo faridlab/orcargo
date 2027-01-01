@@ -3673,6 +3673,35 @@ describe("the list and the page of a stack", () => {
     expect(screen.getAllByText(HIDDEN)).toHaveLength(1);
   });
 
+  it("shows a viewer why services failed with one notice in place of their program text", async () => {
+    const reason = "It runs, but its health check fails.";
+    server["GET stacks/3/status"] = {
+      ...REPORT,
+      outcome: "fail",
+      services: [
+        {
+          ...service("app", "running", "fail"),
+          health: "unhealthy",
+          why: { reason, check: HIDDEN, lines: HIDDEN },
+        },
+        {
+          ...service("worker", "exited", "fail"),
+          // A report may still hold text from before the role changed.
+          why: { reason: "It crashed (exit code 139).", lines: "shop worker stopped" },
+        },
+      ],
+      findings: [],
+    };
+
+    await signedIn("viewer", "#/stacks/3");
+    await screen.findByText(reason);
+    expect(screen.getByText("It crashed (exit code 139).")).toBeTruthy();
+    expect(screen.getAllByText(HIDDEN)).toHaveLength(1);
+    expect(screen.queryByText(/^The health check said:/)).toBeNull();
+    expect(screen.queryByText("Last lines it wrote")).toBeNull();
+    expect(screen.queryByText("shop worker stopped")).toBeNull();
+  });
+
   it("gives a viewer the numbers of Orcargo itself", async () => {
     server["GET stacks/3/status"] = {
       ...REPORT,

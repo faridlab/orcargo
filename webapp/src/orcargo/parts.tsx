@@ -13,7 +13,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { type DeskTone, ToneChip } from "@/components/desk/ToneChip";
 import type { Stage, StageState } from "./flow";
 import s from "./page.module.css";
-import { type Finding, HIDDEN, OUTCOMES, type Standing } from "./report";
+import { type Finding, HIDDEN, OUTCOMES, type Service, type Standing } from "./report";
 
 const SHAPES = {
   good: IconCheck,
@@ -365,6 +365,30 @@ export function Detail({
     }
   }
   return <Sentence>{say(one.detail, one.outcome !== "ok") ?? ""}</Sentence>;
+}
+
+export function WhyNot({ why }: { why: Service["why"] }) {
+  if (!why) return null;
+  const { reason, check, lines } = why;
+  return (
+    <div className={s.serviceWhy}>
+      <p>{reason}</p>
+      {check && check !== HIDDEN ? <p className={s.why}>The health check said: {check}</p> : null}
+      {lines && lines !== HIDDEN ? (
+        <details className={s.more}>
+          <summary>Last lines it wrote</summary>
+          <pre
+            className={`${s.output} ${s.serviceLines}`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard must be able to scroll it
+            tabIndex={0}
+          >
+            {lines}
+          </pre>
+        </details>
+      ) : null}
+      {check === HIDDEN || lines === HIDDEN ? <p>{HIDDEN}</p> : null}
+    </div>
+  );
 }
 
 /** A sentence of the program, with what stands between backticks as code. */

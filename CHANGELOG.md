@@ -7,6 +7,8 @@ break something, and says so here.
 
 - Owners can connect GitHub accounts and organizations in the panel and pick repositories for apps. Orcargo renews read access before builds and follow checks.
 - Going back to 0.20.0 needs a panel backup from before the upgrade because the database schema changed.
+- Status and failed starts, restarts and updates explain why a service is not well. Operators can see its last failed health check and up to ten recent log lines.
+- Start and Restart on the page wait for the services to become healthy. A service without a health check must run steadily for ten seconds.
 
 ## [0.20.0] - 2027-01-01
 

@@ -73,6 +73,10 @@ orcargo status --env production --json
 
 `--env` is not needed when the file has one environment.
 
+Below the service table, `status` explains why a container failed or why its health check is still starting.
+When Docker provides them, it shows the last failed health check and up to ten recent log lines, with settings values hidden.
+The same details are in the service's optional `why` field in `--json`.
+
 **The commands in this file run as you.** Treat it with the same care as a script. Use read-only
 commands for `check`, `health` and `backup.last_backup_command`. The `orcargo backup` command runs
 `backup.command` under the same lock as an update and records its outcome in `orcargo history`.

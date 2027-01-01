@@ -26,6 +26,7 @@ use crate::telegram::{Chat, ChatError, SendError};
 use crate::text::ProgramText;
 use crate::time::utc;
 use crate::units::Length;
+use crate::why;
 
 /// A problem is told, and is over, when this many looks in a row agree. One bad minute is no news.
 const SURE: u32 = 2;
@@ -625,7 +626,10 @@ impl<'a> Watcher<'a> {
             .map_or(0, |restarts| restarts.times.len());
         if often >= RESTARTS {
             let time = Length(Duration::from_secs(RESTART_TIME));
-            return Look::Bad(format!("restarted {often} times or more within {time}"));
+            return self.bad_service(
+                service,
+                format!("restarted {often} times or more within {time}"),
+            );
         }
         let detail = match (service.state.as_str(), service.health.as_str()) {
             ("running", "no check") => "runs; it has no health check".to_owned(),
@@ -633,11 +637,17 @@ impl<'a> Watcher<'a> {
             (state, health) => format!("{state}, {health}"),
         };
         match service.outcome {
-            Outcome::Fail if service.since.is_empty() => Look::Bad(detail),
-            Outcome::Fail => Look::Bad(format!("{detail}: {}", service.since)),
+            Outcome::Fail if service.since.is_empty() => self.bad_service(service, detail),
+            Outcome::Fail => self.bad_service(service, format!("{detail}: {}", service.since)),
             Outcome::Warn => Look::Between,
             Outcome::Ok | Outcome::Unknown => Look::Good(detail),
         }
+    }
+
+    fn bad_service(&self, service: &Service, mut detail: String) -> Look {
+        detail.push_str("; ");
+        detail.push_str(&why::reason_for(self.machine, &service.container));
+        Look::Bad(detail)
     }
 
     fn slow(&mut self, settings: &Settings) -> Vec<Finding> {

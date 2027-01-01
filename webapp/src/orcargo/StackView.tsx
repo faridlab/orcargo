@@ -23,7 +23,7 @@ import { AddressLink } from "./panel/AddressLinks";
 import { ago } from "./panel/environment/model";
 import type { Address } from "./panel/states";
 import { byWhom, who } from "./panel/who";
-import { Button, Detail, Flow, Mark, moment, Sentence, State, When, Window } from "./parts";
+import { Button, Detail, Flow, Mark, moment, Sentence, State, When, WhyNot, Window } from "./parts";
 import { RestorePoints } from "./RestorePoints";
 import {
   HIDDEN,
@@ -31,6 +31,7 @@ import {
   type Report,
   running as runningOf,
   type Service,
+  servicesForCard,
   standing,
   standingOf,
   summary,
@@ -453,7 +454,7 @@ export function StackView({
         {services.length > 0 ? (
           <Card title="Services" flush>
             <ul className={s.rows}>
-              {services.map((one) => (
+              {servicesForCard(services, mayOperate).map((one) => (
                 <ServiceRow
                   key={`${one.service}/${one.container}`}
                   one={one}
@@ -478,7 +479,7 @@ export function StackView({
                       text:
                         what === "stop"
                           ? "What depends on it may stop working until you start it again."
-                          : "It is away for a moment.",
+                          : "Orcargo waits for the service to come back and checks its health if a check is set.",
                       yes: what === "stop" ? "Stop" : "Restart",
                     });
                   }}
@@ -866,6 +867,7 @@ function ServiceRow({
           </Button>
         )}
       </span>
+      <WhyNot why={one.why} />
     </li>
   );
 }

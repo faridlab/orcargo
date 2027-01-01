@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::text::ProgramText;
+pub use crate::why::Why;
 
 pub(crate) mod fit;
 
@@ -110,6 +111,9 @@ pub struct Service {
     pub ports: Vec<u16>,
     /// How it stands.
     pub outcome: Outcome,
+    /// What Docker could say about a service that is not well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
 }
 
 /// The result of a command.
@@ -237,6 +241,7 @@ impl Report {
         if !rows.is_empty() {
             text.push('\n');
         }
+        self.explanations(&mut text, width);
         let mut rows: Vec<Vec<&str>> = self
             .findings
             .iter()
@@ -250,6 +255,25 @@ impl Report {
         text.push_str(&self.summary());
         text.push('\n');
         text
+    }
+
+    fn explanations(&self, text: &mut String, width: Option<usize>) {
+        for service in &self.services {
+            let Some(why) = &service.why else { continue };
+            let heading = format!("{}: {}", service.service, why.reason);
+            for (indent, line) in
+                std::iter::once(("  ", heading)).chain(why.details().map(|line| ("    ", line)))
+            {
+                if let Some(width) = width {
+                    for part in fit::wrap(&line, width.saturating_sub(indent.len())) {
+                        let _ = writeln!(text, "{indent}{part}");
+                    }
+                } else {
+                    let _ = writeln!(text, "{indent}{line}");
+                }
+            }
+            text.push('\n');
+        }
     }
 
     fn summary(&self) -> String {
@@ -456,6 +480,7 @@ mod tests {
             since: "one minute".to_owned(),
             ports: vec![8080],
             outcome: Outcome::Ok,
+            why: None,
         };
         let report = Report::new("status", "shop", "dev", vec![service], Vec::new());
         for word in ["Service", "Container", "Ports", "8080", "shop-web-1"] {
@@ -477,6 +502,7 @@ mod tests {
             since: "Up 3 days".to_owned(),
             ports: vec![8080, 8443],
             outcome: Outcome::Fail,
+            why: None,
         };
         let why = "the migration step stopped; run `orcargo rollback --database keep` to start \
                    the version before, or see /var/lib/shop/logs/of/the/migration/that/stopped.log \

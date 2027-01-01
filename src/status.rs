@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::units::Length;
 use crate::update::code_for_version;
 use crate::version;
-use crate::watch;
+use crate::{watch, why};
 
 /// The label of a finding about all services together: they could not be read, or there are none.
 pub const SERVICES: &str = "services";
@@ -40,7 +40,16 @@ pub fn run(stack: &Stack, machine: &dyn Machine) -> Report {
 /// The same, with the certificates of the addresses that the gateway of this data folder serves.
 #[must_use]
 pub fn run_with_names(stack: &Stack, machine: &dyn Machine, data: Option<&Path>) -> Report {
-    let mut seen = quick(stack, machine);
+    let mut seen = quick_with(stack, machine, |service, profile_off, settings| {
+        if !profile_off
+            && !service.container.is_empty()
+            && (service.outcome == Outcome::Fail
+                || (service.state == "running"
+                    && matches!(service.health.as_str(), "starting" | "unhealthy")))
+        {
+            service.why = Some(why::of(machine, &service.container, settings));
+        }
+    });
     let settings = probe::settings(stack, machine).unwrap_or_default();
     seen.findings.extend(slow(stack, machine, &settings));
     seen.findings
@@ -60,19 +69,33 @@ pub fn run_with_names(stack: &Stack, machine: &dyn Machine, data: Option<&Path>)
 /// What can change from one minute to the next.
 #[must_use]
 pub fn quick(stack: &Stack, machine: &dyn Machine) -> Seen {
+    quick_with(stack, machine, |_, _, _| {})
+}
+
+fn quick_with(
+    stack: &Stack,
+    machine: &dyn Machine,
+    mut visit: impl FnMut(&mut Service, bool, Option<&Settings>),
+) -> Seen {
     let mut findings = Vec::new();
-    // An unreadable env file is reported once; the messages below then have nothing to hide.
-    let settings = probe::settings(stack, machine).unwrap_or_else(|error| {
-        findings.push(Finding::new("settings", Outcome::Fail, error));
-        Settings::default()
-    });
+    let read = probe::settings(stack, machine);
+    let empty;
+    // An unreadable env file is reported once.
+    let settings = match &read {
+        Ok(settings) => settings,
+        Err(error) => {
+            findings.push(Finding::new("settings", Outcome::Fail, error.as_str()));
+            empty = Settings::default();
+            &empty
+        }
+    };
     let engine = match probe::engine(machine) {
         Ok(engine) => Some(engine),
         Err(error) => {
             findings.push(Finding::new(
                 "docker",
                 Outcome::Fail,
-                message_of(&settings, &error),
+                message_of(settings, &error),
             ));
             None
         }
@@ -81,7 +104,9 @@ pub fn quick(stack: &Stack, machine: &dyn Machine) -> Seen {
     findings.push(probe::disk(stack, machine, engine.as_ref(), least));
     // Without Docker there is one problem, not one for every question.
     let services = if engine.is_some() {
-        let (services, found) = running(stack, machine, &settings);
+        let (services, found) = running_with(stack, machine, settings, |service, profile_off| {
+            visit(service, profile_off, read.as_ref().ok());
+        });
         findings.extend(found);
         services
     } else {
@@ -127,8 +152,17 @@ pub fn running(
     machine: &dyn Machine,
     settings: &Settings,
 ) -> (Vec<Service>, Vec<Finding>) {
+    running_with(stack, machine, settings, |_, _| {})
+}
+
+fn running_with(
+    stack: &Stack,
+    machine: &dyn Machine,
+    settings: &Settings,
+    visit: impl FnMut(&mut Service, bool),
+) -> (Vec<Service>, Vec<Finding>) {
     let mut findings = Vec::new();
-    let services = services_of(stack, machine).unwrap_or_else(|error| {
+    let services = services_of(stack, machine, visit).unwrap_or_else(|error| {
         findings.push(Finding::new(
             SERVICES,
             Outcome::Fail,
@@ -279,17 +313,24 @@ fn last_proven(drills: &[Drill], now: u64) -> String {
     )
 }
 
-fn services_of(stack: &Stack, machine: &dyn Machine) -> Result<Vec<Service>, String> {
+/// Only Compose services, without the stack health address or command.
+pub(crate) fn services_of(
+    stack: &Stack,
+    machine: &dyn Machine,
+    mut visit: impl FnMut(&mut Service, bool),
+) -> Result<Vec<Service>, String> {
     let project = compose::project(stack, machine)?;
     let containers = compose::containers(stack, machine)?;
     let mut finishing = project.finishing();
     finishing.extend(stack.settings.finishes.iter().map(String::as_str));
 
-    let mut services: Vec<Service> = containers
+    let mut services: Vec<_> = containers
         .iter()
         .map(|container| {
-            let optional = !project.services.contains_key(&container.service);
-            describe(container, optional, &finishing)
+            let profile_off = !project.services.contains_key(&container.service);
+            let mut service = describe(container, profile_off, &finishing);
+            visit(&mut service, profile_off);
+            service
         })
         .collect();
     for name in project.services.keys() {
@@ -297,7 +338,7 @@ fn services_of(stack: &Stack, machine: &dyn Machine) -> Result<Vec<Service>, Str
             .iter()
             .any(|container| container.service == *name)
         {
-            services.push(Service {
+            let mut service = Service {
                 service: name.clone(),
                 container: String::new(),
                 version: "-".to_owned(),
@@ -306,7 +347,10 @@ fn services_of(stack: &Stack, machine: &dyn Machine) -> Result<Vec<Service>, Str
                 since: String::new(),
                 ports: Vec::new(),
                 outcome: Outcome::Fail,
-            });
+                why: None,
+            };
+            visit(&mut service, false);
+            services.push(service);
         }
     }
     services.sort_by(|a, b| (&a.service, &a.container).cmp(&(&b.service, &b.container)));
@@ -343,6 +387,7 @@ fn describe(container: &Container, optional: bool, finishing: &BTreeSet<&str>) -
         since: container.status.clone(),
         ports: container.ports().into_iter().collect(),
         outcome,
+        why: None,
     }
 }
 

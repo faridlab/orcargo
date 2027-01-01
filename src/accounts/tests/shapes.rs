@@ -473,3 +473,44 @@ fn the_page_of_the_api_shows_the_versions_as_they_are_written() {
     let shown = shown("GET stacks/<id>/versions");
     assert_eq!(serde_json::to_value(&list).unwrap(), shown.answers[0]);
 }
+
+#[test]
+fn the_page_of_the_api_shows_the_shape_of_a_service_diagnosis() {
+    use std::num::NonZeroU64;
+
+    use crate::report::{Outcome, Report, Service, Why};
+
+    let mut report = Report::new(
+        "status",
+        "shop",
+        "dev",
+        vec![Service {
+            service: "app".to_owned(),
+            container: "shop-app-1".to_owned(),
+            version: "1.0".to_owned(),
+            state: "exited".to_owned(),
+            health: "-".to_owned(),
+            since: "Exited (137) 2 seconds ago".to_owned(),
+            ports: Vec::new(),
+            outcome: Outcome::Fail,
+            why: Some(Why {
+                reason: "It ran out of memory and was ended. Docker started it again 4 times."
+                    .to_owned(),
+                exit_code: Some(137),
+                out_of_memory: true,
+                restarts: NonZeroU64::new(4),
+                check: Some("connection refused".into()),
+                lines: Some("first line\nsecond line".into()),
+            }),
+        }],
+        Vec::new(),
+    );
+    let shown = shown("GET stacks/<id>/status");
+    assert_eq!(serde_json::to_value(&report).unwrap(), shown.answers[0]);
+
+    report.services[0].why = None;
+    let json = serde_json::to_value(report).unwrap();
+    assert!(json["services"][0].get("why").is_none());
+    let old: Report = serde_json::from_value(json).unwrap();
+    assert!(old.services[0].why.is_none());
+}

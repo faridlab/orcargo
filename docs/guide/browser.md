@@ -16,7 +16,7 @@ people who sign in, and only what their role may do; the key below is for `web`.
 
 | On the page | What it does |
 |---|---|
-| Start, Stop, Restart | One service, or start or stop the whole stack |
+| Start, Stop, Restart | Start or stop one service or the whole stack, or restart one service. Start and Restart wait for the services they start |
 | Log | The last 500 lines of a service, followed while the window is open; show only the lines with some words |
 | `:8080` | Opens the port a service has on this machine |
 | Check | The same as `orcargo check` |
@@ -24,6 +24,14 @@ people who sign in, and only what their role may do; the key below is for `web`.
 | Back up now | The same as `orcargo backup`, when the stack has a `backup.command`. The page says first whether the app stops meanwhile, when it knows. The card shows the last backup that is written down in the history; none there does not mean that there is no backup |
 | Put data back | The same as `orcargo backups` and `orcargo restore`: choose a backup of the version in use and type the name of the stack. It is there when Orcargo knows the backups of the stack. In `serve` only an owner can order it, with the password given again |
 | Activity | Which version ran when and how each update ended, also from a terminal, and what was ordered from the page: who did it, how it ended and what it showed. The newest 50 changes of version, and older ones when asked |
+
+Start and Restart give the selected services up to [`health.wait`](settings.md#every-setting) to pass their Docker health checks.
+A service without a check must run for ten seconds without restarting. If a service fails, the job says why and shows
+its last failed check and recent logs when available. Stop returns when Docker finishes the stop command.
+
+Why a service is not well, on the page of its stack:
+
+![Two services that need fixing: one whose health check fails, and one that ran out of memory, each with the last lines it wrote](../images/why.png)
 
 The log of a service:
 

@@ -19,11 +19,15 @@ struct Fake {
     files: HashMap<PathBuf, &'static str>,
     ports: Vec<u16>,
     override_file: bool,
+    diagnoses: std::cell::Cell<usize>,
 }
 
 impl Machine for Fake {
     fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<Output, RunError> {
         let line = format!("{program} {}", args.join(" "));
+        if line.contains("{{json .State}}") || line.starts_with("docker logs ") {
+            self.diagnoses.set(self.diagnoses.get() + 1);
+        }
         self.answers
             .iter()
             .find(|(part, _)| line.contains(part))
@@ -128,6 +132,7 @@ fn machine(first: Vec<(&'static str, Output)>, ps: &[String]) -> Fake {
         ]),
         ports: Vec::new(),
         override_file: false,
+        diagnoses: std::cell::Cell::new(0),
     }
 }
 
@@ -182,6 +187,81 @@ fn a_good_stack_is_good() {
     ] {
         assert_eq!(report.outcome, Outcome::Ok, "{}", report.text());
     }
+    assert_eq!(machine.diagnoses.get(), 0);
+}
+
+#[test]
+fn status_explains_a_bad_service_without_showing_settings() {
+    let ps = [
+        container("app", "running", "unhealthy", 0),
+        container("init", "exited", "", 0),
+    ];
+    let log = Output {
+        stderr: "02 second\n".to_owned(),
+        ..good("01 first\n03 key is topsecret\n")
+    };
+    let inspect = good(
+        r#"{"State":{"Status":"running","ExitCode":0,"OOMKilled":false,"Health":{"Status":"unhealthy","Log":[{"ExitCode":1,"Output":"old"},{"ExitCode":2,"Output":"check used topsecret"},{"ExitCode":0,"Output":"later success"}]}},"RestartCount":1}"#,
+    );
+    let mut machine = machine(
+        vec![
+            ("{{json .State}}", inspect),
+            ("docker logs --timestamps --tail 10", log),
+        ],
+        &ps,
+    );
+    let stack = stack();
+    let settings = orcargo::probe::settings(&stack, &machine).unwrap();
+    assert!(status::quick(&stack, &machine)
+        .services
+        .iter()
+        .all(|service| service.why.is_none()));
+    assert!(status::running(&stack, &machine, &settings)
+        .0
+        .iter()
+        .all(|service| service.why.is_none()));
+    assert_eq!(machine.diagnoses.get(), 0);
+
+    let report = status::run(&stack, &machine);
+    assert_eq!(machine.diagnoses.get(), 2);
+    let reason = "It runs, but its health check fails. Docker started it again once.";
+    assert!(report.text().contains(&format!(
+        "app: {reason}\n    The health check said: check used [hidden]\n    first\n    second\n    key is [hidden]"
+    )));
+    let json = serde_json::to_value(report).unwrap();
+    assert_eq!(
+        json["services"][0]["why"],
+        serde_json::json!({
+            "reason": reason,
+            "restarts": 1,
+            "check": "check used [hidden]",
+            "lines": "first\nsecond\nkey is [hidden]"
+        })
+    );
+    assert!(json["services"][1].get("why").is_none());
+
+    machine.files.remove(Path::new("/srv/shop/.env"));
+    let json = serde_json::to_value(status::run(&stack, &machine)).unwrap();
+    assert_eq!(
+        json["services"][0]["why"],
+        serde_json::json!({
+            "reason": reason, "restarts": 1
+        })
+    );
+    assert_eq!(machine.diagnoses.get(), 3);
+}
+
+#[test]
+fn a_container_gone_between_questions_has_no_guessed_exit_code() {
+    let ps = [container("app", "exited", "", 137)];
+    let report = status::run(&stack(), &machine(vec![], &ps));
+    let json = serde_json::to_value(report).unwrap();
+    assert_eq!(
+        json["services"][0]["why"],
+        serde_json::json!({
+            "reason": "Docker does not say why."
+        })
+    );
 }
 
 #[test]
@@ -221,6 +301,16 @@ fn a_service_that_should_finish_must_finish_well() {
         status::run(&stack(), &machine(vec![], &ps)).outcome,
         Outcome::Fail
     );
+}
+
+#[test]
+fn an_optional_service_has_no_diagnosis_even_if_it_is_unhealthy() {
+    let mut ps = running();
+    ps.push(container("tools", "running", "unhealthy", 0));
+    let machine = machine(vec![], &ps);
+    let report = status::run(&stack(), &machine);
+    assert!(report.services.iter().all(|service| service.why.is_none()));
+    assert_eq!(machine.diagnoses.get(), 0);
 }
 
 #[test]

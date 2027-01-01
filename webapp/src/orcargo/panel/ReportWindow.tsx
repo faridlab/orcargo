@@ -1,7 +1,7 @@
 import { Callout } from "@/components/page/Callout";
 import s from "../page.module.css";
-import { Button, Mark, Sentence, When, Window } from "../parts";
-import { type Report, standing, standingOf } from "../report";
+import { Button, Mark, Sentence, When, WhyNot, Window } from "../parts";
+import { type Report, servicesForCard, standing, standingOf } from "../report";
 import { type Look, useLook } from "../useLook";
 import { CopyCommand, shellArgument } from "./Commands";
 
@@ -102,7 +102,7 @@ export function ReportWindow({
             <section aria-label="Services" className={s.reportSection}>
               <h3>Services</h3>
               <ul>
-                {report.services.map((service) => (
+                {servicesForCard(report.services).map((service) => (
                   <li key={service.container || service.service}>
                     <strong>{service.service}</strong>
                     <Mark outcome={standingOf(service)} />
@@ -120,6 +120,7 @@ export function ReportWindow({
                     {service.ports?.length ? (
                       <span>Host ports {service.ports.join(", ")}</span>
                     ) : null}
+                    <WhyNot why={service.why} />
                   </li>
                 ))}
               </ul>

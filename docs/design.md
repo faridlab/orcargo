@@ -523,6 +523,8 @@ terminal or a crash ends the page and not a migration.
   change that was interrupted. This needs no process numbers, which a system uses again.
 - **An answer is a file too,** made only once, so two pages cannot answer the same question differently. A page that starts later can
   still answer.
+- **Start and restart keep the stack lock while waiting.** They use the Docker state of the selected services for up to `health.wait`.
+  When a service has no health check, it must run for ten seconds without restarting.
 - **The page only reads the files.** Two pages, or a page after a restart, show the same.
 - The last 50 deployments and the last 50 other changes are kept, with at most 50,000 lines each. The history of versions stays a file
   of its own, because an `update` in a terminal has no such file.
