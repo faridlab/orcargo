@@ -263,6 +263,35 @@ Object.assign(answers, {
   },
   "GET stacks/6/variables": [],
 });
+/** The build of its version in use, as it ended. */
+const buildOf = (version, said, problem = null) => ({
+  id: 4, title: `Build ${version}`, started: now - 4 * 60, finished: now - 60, running: false, problem, question: null, lines: said, next: said.length,
+});
+answers["GET stacks/6/job"] = buildOf(site.version, [
+  "Fetching git@git.example.com:team/site.git.", `Commit ${hex("site current", 40)}`, `Building version ${site.version}. Files that go along: 128, 2 MB.`,
+  "It gets at most 4 GB of memory and 30 minutes.", "No Dockerfile: Orcargo builds this with Railpack 0.46.2. Found: Node.js 26.15.1, started with `npm run start`.",
+  "#24 exporting to image", "#24 DONE 3.1s", "", `Version ${site.version} is built.`, "", "Everything is good.", "",
+  `site, default: from 20261229-164210 to ${site.version}.`, "", "> ./migrate", "  2 migrations ran", "", "> docker compose up -d app", "",
+  `Waiting until ${site.version} is healthy, at most 2 minutes.`, "", `Verified that ${site.version} works: the health command succeeded.`, "", `${site.version} runs.`,
+]);
+
+/** An app whose first version could not be built. It is in the one picture about that. */
+const first = { ...site, number: 7, name: "forum", version: "20261230-153600" };
+reports[7] = {
+  outcome: "fail",
+  services: [service("forum", "app", "-", { container: "", state: "not started", since: "", health: "-", outcome: "fail" })],
+  findings: [disk],
+};
+const refused = buildOf(first.version, [], "Orcargo found PHP. Without a Dockerfile it builds Node.js, Python, Go and static sites; add a Dockerfile for others");
+Object.assign(answers, {
+  "GET stacks/7/job": refused,
+  "GET stacks/7/jobs": [refused],
+  "GET stacks/7/git": { git: null },
+  "GET stacks/7/entries": { data: null, before: null, health: null, moving: null, code: null },
+  "GET stacks/7/versions": { format: 1, version: first.version, source: null, data: false, blocked: null, earlier: [] },
+  "GET stacks/7/backups": null,
+  "GET stacks/7/variables": [],
+});
 /** The stacks that a picture shows. */
 let shownStacks = stacks;
 
@@ -404,6 +433,8 @@ const pictures = {
       await run('document.querySelector("dialog input[type=radio]").click()');
     },
   },
+  build: { path: "stacks/6/change/4", height: 860, apps: [site], before: () => see(`${site.version} runs.`) },
+  refused: { path: "stacks/7", height: 860, apps: [site, first], before: () => see("The first version did not start") },
   commits: {
     path: "stacks/6", height: 860, apps: [site], before: async () => {
       await see("New commits go live by themselves.");

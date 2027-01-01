@@ -263,15 +263,17 @@ The rest of what makes a build easier to begin moved to 0.20.0, so that the repa
 
 ## 0.20.0: easier to begin with your code
 
+Connecting GitHub with one click (6.10) moved to 0.21.0, so that the rest did not wait for it.
+
 - [x] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
   command. Secrets, limits and addresses are never read from it. `build`
 - [x] **6.9** Apps without a Dockerfile use Railpack for Node.js, Python, Go and static sites. `build`
-- [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [x] **6.11** New app, build output as it happens, and versions on the page. `build` `page`
   The build job and the versions response supply the stages and source shown by the page.
 
 ## 0.21.0: daily work and trouble
 
+- [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [ ] **8.1** Named tasks of an app, such as clearing a cache, from the terminal and the page; also at fixed times. `core`
 - [ ] **8.2** Alerts by webhook and email, beside Telegram; a message when a change ends. `core`
   *A webhook exists since 0.7.0, for errors in logs only.*
