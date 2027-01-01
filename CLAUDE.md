@@ -76,6 +76,7 @@ For people: `README.md` (short) and `docs/guide/`. A new setting goes into the t
 | `src/accounts/copies.rs`, `src/store/copies.rs`, `webapp/src/orcargo/panel/Copies.tsx` | The same storage from the page: its addresses, who may set it, its card in Settings |
 | `src/backup.rs`, `src/retention.rs` | A backup on demand; how many archives a catalogue app keeps, and which older ones go |
 | `src/source.rs` | What of a folder goes into a build: never what `.gitignore` names, `.git` or an env file |
+| `src/github.rs`, `src/github/`, `src/store/github.rs`, `src/accounts/github.rs` | GitHub App registration, sealed connections, repository lists and short-lived credentials |
 | `src/git.rs` | Code from a Git server: which addresses are allowed, the key of an app or its token, the container that fetches. A secret goes only into its input |
 | `src/follow.rs` | `follow`: new commits of a Git server go live by themselves. It decides from the choice and the history; `serve` asks at the end of each look, and `job::build_of_commit` starts the build. From the page: `src/accounts/git.rs` and `webapp/src/orcargo/panel/Follow.tsx` |
 | `src/webhook.rs`, `src/webhook/`, `src/webhook_command.rs` | `webhook`: the address where a Git server says "look now". `signature.rs` decides and touches nothing; `door.rs` is the socket that only the gateway reaches, and wakes the thread of the app in `serve`. Nothing in a message is used. From the page: `src/accounts/webhook.rs` and `webapp/src/orcargo/panel/Webhook.tsx` |

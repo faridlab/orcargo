@@ -9,6 +9,7 @@ mod code;
 mod copies;
 mod entries;
 mod git;
+mod github;
 #[cfg(test)]
 mod tests;
 mod webhook;
@@ -53,6 +54,8 @@ pub struct Accounts {
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     /// The machine that sends a test message to the chat of the alerts, and the copies of the panel.
     messenger: Box<dyn Machine + Send + Sync>,
+    github_begins: std::sync::Mutex<crate::github::Begins>,
+    github_renewals: crate::github::Renewals,
 }
 
 impl Accounts {
@@ -84,6 +87,8 @@ impl Accounts {
             vault,
             clock: Box::new(clock),
             messenger: Box::new(Local::new(data.to_owned())),
+            github_begins: std::sync::Mutex::default(),
+            github_renewals: crate::github::Renewals::default(),
         })
     }
 

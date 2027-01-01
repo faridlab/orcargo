@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AT_ONCE, request, sendWith } from "../api";
 import { Root } from "../Root";
 import { deed } from "./Activity";
-import { arrived, forgetArrival, takeCode } from "./arrival";
+import { arrived, forgetArrival, takeCode, takeGitHubCode } from "./arrival";
 import { ME_EVERY } from "./Panel";
 import { routeOf } from "./route";
 import { tagOf } from "./Stacks";
@@ -124,6 +124,7 @@ beforeEach(() => {
     "GET alerts": { set: false },
     "GET copies": { set: false },
     "GET settings": { authenticator_required: false, would_stop: { people: 2, keys: 1 } },
+    "GET github": { connections: [] },
   };
   vi.stubGlobal(
     "fetch",
@@ -264,6 +265,309 @@ const type = (
 ) => fireEvent.change(within_.getByLabelText(label), { target: { value } });
 const sent = (what: string) => asked.filter((one) => one.what === what);
 const dialog = () => within(screen.getAllByRole("dialog").at(-1) as HTMLElement);
+
+const TEAM = {
+  number: 7,
+  account: "example-team",
+  organization: true,
+  app: "orcargo-example",
+  since: 1_700_000_000,
+  install: "https://github.com/apps/orcargo-example/installations/new",
+  settings: "https://github.com/organizations/example-team/settings/apps/orcargo-example",
+  apps: [],
+};
+
+describe("GitHub", () => {
+  it("takes both callback fields at once and opens Settings on installation", () => {
+    history.replaceState(null, "", "/?code=code_-123&state=state_-123&other=keep");
+    takeCode();
+    expect(location.search).toBe("?other=keep");
+    expect(location.hash).toBe("#/settings/github");
+    expect(takeGitHubCode()).toEqual({ code: "code_-123", state: "state_-123" });
+    expect(takeGitHubCode()).toBeNull();
+    history.replaceState(null, "", "/?github=installed&installation_id=123&setup_action=install");
+    takeCode();
+    expect(location.search).toBe("");
+    expect(location.hash).toBe("#/settings/github");
+    expect(takeGitHubCode()).toBeNull();
+  });
+
+  it.each([
+    "code=one",
+    "code=one&state=bad%0A",
+    "code=one&state=two&state=three",
+    `code=${"a".repeat(201)}&state=two`,
+  ])("cleans a malformed callback and takes no code (%s)", (query) => {
+    history.replaceState(null, "", `/?${query}`);
+    takeCode();
+    expect(location.search).toBe("");
+    expect(takeGitHubCode()).toBe("invalid");
+  });
+
+  it("posts the API manifest as a real form in the same tab", async () => {
+    const action = "https://github.com/organizations/example-team/settings/apps/new?state=one";
+    const manifest = '{"name":"orcargo-example"}';
+    server["POST github/begin"] = { action, manifest };
+    const submitted = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+      this: HTMLFormElement,
+    ) {
+      expect(this.isConnected).toBe(true);
+      expect(this.method).toBe("post");
+      expect(this.target).toBe("_self");
+      expect(this.rel).toBe("noreferrer");
+      expect(this.action).toBe(action);
+      expect([...new FormData(this)]).toEqual([["manifest", manifest]]);
+    });
+    await signedIn("owner", "#/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub…" }));
+    expect(dialog().getByRole<HTMLInputElement>("radio", { name: "My account" }).checked).toBe(
+      true,
+    );
+    fireEvent.click(dialog().getByRole("radio", { name: "An organization" }));
+    type("Organization name", "example-team", dialog());
+    fireEvent.click(dialog().getByRole("button", { name: "Continue to GitHub" }));
+    await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+    expect(sent("POST github/begin")[0]?.body).toEqual({
+      organization: "example-team",
+      origin: location.origin,
+    });
+    server["POST github/begin"] = { action: "https://github.com.example.test/", manifest };
+    fireEvent.click(dialog().getByRole("button", { name: "Continue to GitHub" }));
+    await screen.findByText("Orcargo did not give a GitHub address. Try again.");
+    expect(submitted).toHaveBeenCalledOnce();
+  });
+
+  it("signs in before finishing and gives the password again when asked", async () => {
+    server["GET me"] = me("owner");
+    server["POST session"] = { token: "s1", device: "d1" };
+    let confirmed = false;
+    server["POST github/finish"] = () =>
+      confirmed ? TEAM : new Response('{"needs":"confirm"}', { status: 403 });
+    server["POST me/confirm"] = () => {
+      confirmed = true;
+      return {};
+    };
+    history.replaceState(null, "", "/?state=state_2&code=code-1");
+    takeCode();
+    render(<Root />);
+    await screen.findByLabelText("Name");
+    expect(location.search).toBe("");
+    expect(sent("POST github/finish")).toEqual([]);
+    type("Name", "ann");
+    type("Password", "an invented password");
+    click("Sign in");
+    await screen.findByRole("dialog", { name: "Give your password again" });
+    type("Password", "an invented password", dialog());
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    await screen.findByText("Connected to example-team. One step left: choose the repositories.");
+    expect(sent("POST github/finish").map((one) => one.body)).toEqual([
+      { code: "code-1", state: "state_2" },
+      { code: "code-1", state: "state_2" },
+    ]);
+    const install = screen.getByRole("link", { name: "Choose repositories at GitHub" });
+    expect(install.getAttribute("href")).toBe(TEAM.install);
+    expect(install.getAttribute("rel")).toBe("noreferrer");
+  });
+
+  it("offers to connect again after GitHub refuses the code", async () => {
+    server["POST github/finish"] = refused(409, "GitHub refused the App. Start again.");
+    history.replaceState(null, "", "/?code=expired&state=state");
+    takeCode();
+    await signedIn("owner", "#/settings/github");
+    await screen.findByText("GitHub refused the App. Start again.");
+    click("Connect again");
+    await screen.findByRole("dialog", { name: "Connect GitHub" });
+  });
+
+  it("does not ask for connections or show actions to a viewer", async () => {
+    await signedIn("viewer", "#/settings/github");
+    await screen.findByText("Only an owner can connect GitHub.");
+    none("Connect GitHub…");
+    none("Remove…");
+    expect(screen.queryByRole("link", { name: "Choose repositories at GitHub" })).toBeNull();
+    expect(sent("GET github")).toEqual([]);
+  });
+
+  it("names apps when removal is refused and shows where to delete the App", async () => {
+    server["GET github"] = { connections: [TEAM] };
+    server["DELETE github/7"] = () => {
+      server["GET github"] = { connections: [{ ...TEAM, apps: ["example-blog"] }] };
+      return new Response("Used by example-blog.", { status: 409 });
+    };
+    await signedIn("owner", "#/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
+    expect(dialog().getByRole("link", { name: "settings at GitHub" }).getAttribute("href")).toBe(
+      TEAM.settings,
+    );
+    fireEvent.click(dialog().getByRole("button", { name: "Remove connection" }));
+    await waitFor(() => expect(dialog().getByText("Used by example-blog.")).toBeTruthy());
+    expect(dialog().queryByRole("button", { name: "Remove connection" })).toBeNull();
+    click("Close");
+    await screen.findByText("Used by example-blog.");
+    click("Remove…");
+    expect(dialog().getByText("Used by example-blog.")).toBeTruthy();
+    expect(dialog().queryByRole("button", { name: "Remove connection" })).toBeNull();
+    expect(sent("DELETE github/7")).toHaveLength(1);
+  });
+
+  const openPicker = async () => {
+    await signedIn("owner");
+    fireEvent.click(await screen.findByRole("button", { name: "New app from code" }));
+    fireEvent.click(dialog().getByRole("radio", { name: /A Git server/ }));
+  };
+
+  it("filters beyond the first 50, suggests a name, and sends only the GitHub source and branch", async () => {
+    server["GET github"] = { connections: [TEAM] };
+    server["GET github/7/repositories"] = {
+      installed: true,
+      more: true,
+      repositories: [
+        ...Array.from({ length: 50 }, (_, id) => ({
+          id,
+          name: `example-team/site-${id}`,
+          private: false,
+          branch: "main",
+          pushed: null,
+        })),
+        {
+          id: 51,
+          name: "example-team/example.blog",
+          private: true,
+          branch: "trunk",
+          pushed: 1_700_000_000,
+        },
+      ],
+    };
+    server["POST apps/git"] = { number: 3, key: null };
+    server["POST stacks/3/build"] = { id: 1 };
+    await openPicker();
+    await dialog().findByText("Showing the first 50. Type to find others.");
+    expect(dialog().getByRole<HTMLInputElement>("radio", { name: "From GitHub" }).checked).toBe(
+      true,
+    );
+    expect(dialog().queryByLabelText("GitHub account")).toBeNull();
+    expect(dialog().getAllByRole("radio", { name: /example-team\/site-/ })).toHaveLength(50);
+    expect(
+      dialog().getByText("GitHub has more repositories than this list can show."),
+    ).toBeTruthy();
+    type("Find a repository", "missing", dialog());
+    expect(dialog().getByText("No repositories found.")).toBeTruthy();
+    type("Find a repository", "BLOG", dialog());
+    const repo = dialog().getByRole("radio", {
+      name: "example-team/example.blog",
+      description: /private Pushed/,
+    });
+    fireEvent.click(repo);
+    expect(dialog().getByLabelText<HTMLInputElement>("App name").value).toBe("example-blog");
+    expect(dialog().getByText("Empty uses the repository's default branch (trunk).")).toBeTruthy();
+    fireEvent.click(dialog().getByRole("button", { name: "Build and start" }));
+    await waitFor(() => expect(location.hash).toBe("#/stacks/3/change/1"));
+    expect(sent("POST git/look")).toEqual([]);
+    expect(sent("POST apps/git")[0]?.body).toEqual({
+      name: "example-blog",
+      git: { github: { connection: 7, repository: 51 }, branch: null },
+      entries: { data: null, before: null, health: null },
+      follow: true,
+    });
+  });
+
+  it("shows the installation link and reads the repositories again on focus", async () => {
+    server["GET github"] = { connections: [TEAM] };
+    server["GET github/7/repositories"] = { installed: false, repositories: [], more: false };
+    await openPicker();
+    const install = await dialog().findByRole("link", { name: "Choose repositories at GitHub" });
+    expect(install.getAttribute("href")).toBe(TEAM.install);
+    expect(
+      dialog().getByRole<HTMLButtonElement>("button", { name: "Build and start" }).disabled,
+    ).toBe(true);
+    server["GET github/7/repositories"] = { installed: true, repositories: [], more: false };
+    fireEvent(window, new Event("focus"));
+    await dialog().findByText("No repositories found.");
+    expect(sent("GET github/7/repositories")).toHaveLength(2);
+  });
+
+  it("keeps the address of an app that is not from GitHub when its window opens", async () => {
+    const address = "https://git.example.com/team/blog.git";
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = {
+      git: { address, branch: null, github: null, token: true, key: null, follow: null },
+    };
+    server["GET github"] = { connections: [TEAM] };
+    await signedIn("owner", "#/stacks/3");
+    fireEvent.click(await screen.findByRole("button", { name: "Change the Git server…" }));
+    const other = await dialog().findByLabelText("Another address");
+    expect((other as HTMLInputElement).checked).toBe(true);
+    expect(dialog().getByLabelText<HTMLInputElement>("Address of the repository").value).toBe(
+      address,
+    );
+  });
+
+  it("changes a GitHub app to a repository on another connection and saves its branch", async () => {
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = {
+      git: {
+        address: "https://github.com/example-team/example-blog.git",
+        branch: null,
+        github: { connection: TEAM.number, account: TEAM.account },
+        token: false,
+        key: null,
+        follow: null,
+      },
+    };
+    server["GET github"] = {
+      connections: [TEAM, { ...TEAM, number: 8, account: "example-studio" }],
+    };
+    server["GET github/8/repositories"] = refused(404, "Add repositories at GitHub.");
+    server["POST stacks/3/git"] = {};
+    await signedIn("owner", "#/stacks/3");
+    const repository = await screen.findByText("example-team/example-blog");
+    expect(repository.parentElement?.textContent).toBe(
+      "Orcargo builds this app from example-team/example-blog at GitHub, the main branch, through the connection of example-team.",
+    );
+    expect(screen.queryByText("Public key of this app")).toBeNull();
+    click("Change the Git server…");
+    const account = await dialog().findByLabelText("GitHub account");
+    fireEvent.change(account, { target: { value: "8" } });
+    await dialog().findByText("Add repositories at GitHub.");
+    server["GET github/8/repositories"] = {
+      installed: true,
+      repositories: [
+        {
+          id: 5,
+          name: "example-studio/example-notes",
+          private: true,
+          branch: "main",
+          pushed: null,
+        },
+      ],
+      more: false,
+    };
+    fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+    fireEvent.click(await dialog().findByRole("radio", { name: "example-studio/example-notes" }));
+    type("Branch (optional)", "next", dialog());
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(sent("POST stacks/3/git")[0]?.body).toEqual({
+        github: { connection: 8, repository: 5 },
+        branch: "next",
+      }),
+    );
+    expect(sent("POST git/look")).toEqual([]);
+  });
+
+  it("keeps the address fields when there are no connections", async () => {
+    await openPicker();
+    const link = await dialog().findByRole("link", {
+      name: "Connect GitHub to choose from a list",
+    });
+    expect(link.getAttribute("href")).toBe("#/settings/github");
+    expect(dialog().getByLabelText("Address of the repository")).toBeTruthy();
+    expect(dialog().getByLabelText("Token (optional)")).toBeTruthy();
+    expect(dialog().queryByRole("radio", { name: "From GitHub" })).toBeNull();
+  });
+});
 
 /** The page of somebody who signed in before, at an address. */
 async function signedIn(role: Role, at = "", more: object = {}) {

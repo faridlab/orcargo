@@ -180,6 +180,21 @@ fn finding(outcome: Outcome, detail: impl Into<String>) -> Finding {
 
 /// Asks the Git server of an app for its newest commit, and begins to build it when it is new.
 pub fn look(stack: &Stack, machine: &dyn Machine, launch: &Launch) -> Seen {
+    look_with(stack, machine, launch, |source| {
+        if source.github.is_some() {
+            Err(crate::github::Error::Connection.to_string())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+pub(crate) fn look_with(
+    stack: &Stack,
+    machine: &dyn Machine,
+    launch: &Launch,
+    renew: impl FnOnce(&Source) -> Result<(), String>,
+) -> Seen {
     match state(stack, machine) {
         Ok(Following::Off) => return Seen::default(),
         Ok(Following::On) => {}
@@ -194,7 +209,7 @@ pub fn look(stack: &Stack, machine: &dyn Machine, launch: &Launch) -> Seen {
     if act::removal_started(stack, machine) {
         return Seen::default();
     }
-    newest(stack, machine, launch).unwrap_or_else(|error| match error {
+    newest(stack, machine, launch, renew).unwrap_or_else(|error| match error {
         // Somebody fetches, or gives another address, at this moment.
         FollowError::Git(GitError::Lock(LockError::Busy(_)) | GitError::Replaced) => {
             finding(Outcome::Unknown, "the Git server is asked at the next look").into()
@@ -203,8 +218,16 @@ pub fn look(stack: &Stack, machine: &dyn Machine, launch: &Launch) -> Seen {
     })
 }
 
-fn newest(stack: &Stack, machine: &dyn Machine, launch: &Launch) -> Result<Seen, FollowError> {
+fn newest(
+    stack: &Stack,
+    machine: &dyn Machine,
+    launch: &Launch,
+    renew: impl FnOnce(&Source) -> Result<(), String>,
+) -> Result<Seen, FollowError> {
     let source = Source::of(stack, machine)?.ok_or(FollowError::NoServer)?;
+    if let Err(sentence) = renew(&source) {
+        return Ok(finding(Outcome::Fail, sentence).into());
+    }
     let newest = source.newest(stack, machine)?;
     if Commit::last(stack, machine)?.as_ref() == Some(&newest) {
         return Ok(built(stack, &newest)?.into());
@@ -411,6 +434,32 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.folder).unwrap();
         }
+    }
+
+    #[test]
+    fn a_failed_renewal_does_not_ask_git_or_mark_a_commit() {
+        let world = World::new("failed-renewal");
+        let selection = serde_json::from_str(r#"{"connection":1,"repository":123}"#).unwrap();
+        Source::keep_github(
+            &world.stack,
+            &world.host,
+            "https://github.com/team/blog.git".parse().unwrap(),
+            None,
+            selection,
+            &crate::secret::Secret::from(b"invented-token".to_vec()),
+        )
+        .unwrap();
+        set(&world.stack, &world.host, true).unwrap();
+        world.ran(&installed());
+        let launch: Launch = Box::new(|_, _, _, _| unreachable!("renewal failed"));
+        let sentence = crate::github::Error::Repository.to_string();
+        let seen = look_with(&world.stack, &world.host, &launch, |source| {
+            assert_eq!(source.github, Some(selection));
+            Err(sentence.clone())
+        });
+        assert_eq!(seen.finding.unwrap().detail.as_str(), sentence);
+        assert!(seen.begun.is_none() && world.host.ran.borrow().is_empty());
+        assert!(Commit::last(&world.stack, &world.host).unwrap().is_none());
     }
 
     #[test]

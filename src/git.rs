@@ -134,6 +134,9 @@ pub enum GitError {
     /// The file with the address is not what Orcargo wrote.
     #[error("{0} is not a file of this Orcargo; give the address again, on the page of the app or with `orcargo build <app> --git <address>`")]
     Unreadable(PathBuf),
+    /// GitHub refused the installation credential.
+    #[error("GitHub would not let Orcargo read the code. Check that the App installation on GitHub can read this repository.")]
+    GithubClosed,
     /// The server lets nobody in without a token, or not with this one.
     #[error("the Git server lets nobody read the code this way: is the address right? When the code is private, the app needs a token that may only read it: give one with the address, on the page of the app or with `--git <address> --token`")]
     Closed,
@@ -524,7 +527,9 @@ fn kept_secret(
         Err(GitError::Unreadable(_)) => None,
         source => source?,
     };
-    let Some(source) = source.filter(|source| source.address == *address) else {
+    let Some(source) =
+        source.filter(|source| source.address == *address && source.github.is_none())
+    else {
         return Ok(None);
     };
     let path = history::folder(stack).join(SECRET);
@@ -565,6 +570,19 @@ impl Commit {
     }
 }
 
+/// Renews a GitHub source before a terminal build. Other sources can be used as they are.
+///
+/// # Errors
+/// The GitHub connection, repository, or local Git source could not be used.
+pub fn renew_for_terminal(
+    data: &Path,
+    stack: &Stack,
+    source: &Source,
+    machine: &dyn Machine,
+) -> Result<(), impl std::error::Error + Send + Sync> {
+    crate::github::terminal(data, stack, source, machine)
+}
+
 /// Where the code of an app comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -579,6 +597,9 @@ pub struct Source {
     /// The key of the server that a person agreed to, as a line of `known_hosts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_key: Option<String>,
+    /// The GitHub connection and repository that grant this app access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) github: Option<crate::github::Selection>,
 }
 
 /// Holds the address and the secret of an app together.
@@ -614,11 +635,20 @@ impl Source {
     /// # Errors
     /// When the file cannot be read.
     pub fn of(stack: &Stack, machine: &dyn Machine) -> Result<Option<Self>, GitError> {
-        let path = history::folder(stack).join(SOURCE);
+        Self::at(&history::folder(stack), machine)
+    }
+
+    pub(crate) fn at(folder: &Path, machine: &dyn Machine) -> Result<Option<Self>, GitError> {
+        let path = folder.join(SOURCE);
         match machine.read(&path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .map_err(|_| GitError::Unreadable(path)),
+            Ok(text) => {
+                let source: Self =
+                    serde_json::from_str(&text).map_err(|_| GitError::Unreadable(path.clone()))?;
+                if source.github.is_some() && !source.github_address() {
+                    return Err(GitError::Unreadable(path));
+                }
+                Ok(Some(source))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(at(&path)(error)),
         }
@@ -626,6 +656,9 @@ impl Source {
 
     /// Whether the app has a token for its server.
     pub(crate) fn has_token(&self, stack: &Stack, machine: &dyn Machine) -> Result<bool, GitError> {
+        if self.github.is_some() {
+            return Ok(false);
+        }
         let path = history::folder(stack).join(SECRET);
         let empty = machine.read(&path).map_err(at(&path))?.is_empty();
         Ok(self.public_key.is_none() && !empty)
@@ -662,19 +695,75 @@ impl Source {
             branch,
             public_key,
             server_key,
+            github: None,
         };
+        source.write_pair(stack, machine, secret)?;
+        Ok(source)
+    }
+
+    fn write_pair(
+        &self,
+        stack: &Stack,
+        machine: &dyn Machine,
+        secret: &str,
+    ) -> Result<(), GitError> {
         let _pair = hold(stack)?;
         let folder = history::folder(stack);
         let path = folder.join(SOURCE);
+        if self.github.is_some() && crate::act::removal_started(stack, machine) {
+            return Err(GitError::Replaced);
+        }
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|error| at(&path)(std::io::Error::other(error)))?;
         // Never an old address with a new secret: that would send it to the wrong server.
         if machine.exists(&path) {
             machine.replace(&path, "").map_err(at(&path))?;
         }
         write(machine, &folder.join(SECRET), secret)?;
-        let text = serde_json::to_string_pretty(&source)
-            .map_err(|error| at(&path)(std::io::Error::other(error)))?;
-        write(machine, &path, &text)?;
+        write(machine, &path, &text)
+    }
+
+    pub(crate) fn keep_github(
+        stack: &Stack,
+        machine: &dyn Machine,
+        address: Address,
+        branch: Option<Branch>,
+        selection: crate::github::Selection,
+        token: &Secret,
+    ) -> Result<Self, GitError> {
+        let source = Self {
+            address,
+            branch,
+            public_key: None,
+            server_key: None,
+            github: Some(selection),
+        };
+        let secret = std::str::from_utf8(token.expose()).map_err(|_| GitError::GithubClosed)?;
+        source.write_pair(stack, machine, secret)?;
         Ok(source)
+    }
+
+    fn github_address(&self) -> bool {
+        self.address.text.starts_with("https://github.com/")
+            && self.public_key.is_none()
+            && self.server_key.is_none()
+    }
+
+    /// Replaces only the credential. Another choice or a removal wins over the in-flight request.
+    pub(crate) fn replace_github_token(
+        &self,
+        stack: &Stack,
+        machine: &dyn Machine,
+        token: &Secret,
+    ) -> Result<(), GitError> {
+        let _pair = hold(stack)?;
+        if crate::act::removal_started(stack, machine)
+            || Self::of(stack, machine)?.as_ref() != Some(self)
+        {
+            return Err(GitError::Replaced);
+        }
+        let secret = std::str::from_utf8(token.expose()).map_err(|_| GitError::GithubClosed)?;
+        write(machine, &history::folder(stack).join(SECRET), secret)
     }
 
     /// The name of the branch as the server knows it.
@@ -695,7 +784,14 @@ impl Source {
         [
             ("ORCARGO_GIT_ADDRESS", self.address.text.as_str()),
             ("ORCARGO_GIT_SERVER", server),
-            ("ORCARGO_GIT_USER", user),
+            (
+                "ORCARGO_GIT_USER",
+                if self.github.is_some() {
+                    "x-access-token"
+                } else {
+                    user
+                },
+            ),
             ("ORCARGO_GIT_KNOWN", known),
             ("ORCARGO_GIT_REF", reference),
         ]
@@ -820,9 +916,16 @@ impl Source {
         } else if line.contains("Permission denied (") {
             let key = self.public_key.clone().unwrap_or_default();
             Some(GitError::KeyRefused(key))
-        } else if line.contains("could not read Username") || line.contains("Authentication failed")
+        } else if line.contains("could not read Username")
+            || line.contains("Authentication failed")
+            || (self.github.is_some()
+                && (line.contains("Repository not found") || line.contains("returned error: 403")))
         {
-            Some(GitError::Closed)
+            Some(if self.github.is_some() {
+                GitError::GithubClosed
+            } else {
+                GitError::Closed
+            })
         } else if line.contains("couldn't find remote ref") {
             let branch = self.branch.clone().map_or_else(String::new, String::from);
             Some(GitError::NoBranch(branch))
@@ -999,6 +1102,21 @@ mod tests {
 
     fn token(text: &str) -> Access {
         Access::Token(Secret::from(text.as_bytes().to_vec()))
+    }
+
+    #[test]
+    fn an_old_git_source_keeps_its_file_shape() {
+        let text = r#"{"address":"https://git.example.com/team/app.git","branch":"main"}"#;
+        let old: Source = serde_json::from_str(text).unwrap();
+        assert!(old.github.is_none());
+        assert_eq!(serde_json::to_string(&old).unwrap(), text);
+        let github = r#"{"address":"https://github.com/team/blog.git","github":{"connection":8,"repository":123}}"#;
+        let source: Source = serde_json::from_str(github).unwrap();
+        assert_eq!(serde_json::to_string(&source).unwrap(), github);
+        assert_eq!(
+            source.variables("HEAD")[2],
+            ("ORCARGO_GIT_USER", "x-access-token")
+        );
     }
 
     #[test]

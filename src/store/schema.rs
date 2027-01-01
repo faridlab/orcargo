@@ -157,6 +157,16 @@ pub(super) const STEPS: &[&str] = &[
         tested INTEGER
     ) STRICT;
 ",
+    "
+    CREATE TABLE github_connections (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        account TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        organization INTEGER NOT NULL CHECK (organization IN (0, 1)),
+        app TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        since INTEGER NOT NULL
+    ) STRICT;
+",
 ];
 
 fn version(connection: &Connection) -> rusqlite::Result<i64> {
@@ -336,6 +346,25 @@ mod tests {
             "{error}"
         );
         assert_eq!(count(&connection, "alert_destination").unwrap(), 1);
+    }
+
+    #[test]
+    fn github_step_keeps_old_rows_and_the_old_program_refuses_it() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let path = Path::new("test.db");
+        let old = &STEPS[..STEPS.len() - 1];
+        migrate(&mut connection, path, old).unwrap();
+        connection.execute("INSERT INTO stacks (folder, file, environment, name) VALUES ('/example', 'orcargo.yaml', 'dev', 'blog')", []).unwrap();
+        migrate(&mut connection, path, STEPS).unwrap();
+        assert_eq!(count(&connection, "github_connections").unwrap(), 0);
+        let name: String = connection
+            .query_row("SELECT name FROM stacks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(name, "blog");
+        assert!(matches!(
+            refuse_newer(&connection, path, old),
+            Err(StoreError::Newer { .. })
+        ));
     }
 
     #[test]

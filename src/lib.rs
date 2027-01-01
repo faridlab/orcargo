@@ -27,6 +27,7 @@ pub mod files;
 pub mod follow;
 pub mod gateway;
 pub mod git;
+mod github;
 pub mod history;
 pub mod hold;
 pub mod http;

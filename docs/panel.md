@@ -226,6 +226,12 @@ another person or of the system's user, also not in the history and the job file
   or that turn text around, are refused in the name of a key and replaced in every other text there, also in the name of the
   system's user.
 
+## GitHub connections
+
+An owner can connect a GitHub account or organization in Settings. Connecting or removing one asks for a fresh password
+confirmation. Each connection shows the apps that use it. Change their Git source or remove them before removing the connection.
+Delete the GitHub App in GitHub settings to end its access there. The panel backup includes the GitHub connections.
+
 ## Builds from the page
 
 **Build and start** and **Build and update** give permission to start the version after the build and the machine check. Orcargo asks again
@@ -268,6 +274,10 @@ the list of stacks; a page of folders has no addresses.
 | `POST stacks/<id>/build` | owner | no | Build a new version of an app from a sent file or from its Git server, and update to it. Requires a fresh confirmation |
 | `GET stacks/<id>/entries` | owner | no | The owner's data folder, command before a start and health page, plus the code's start command, command before a start and health page for the version named in the env file. The code's answers win where given. If they could not be read, the owner's answers are still returned |
 | `POST stacks/<id>/entries` | owner | no | Set that, and move the data into a volume when the folder is a new one. The command runs in the container of the app only. Only an owner answers its question. Requires a fresh confirmation |
+| `GET github` | owner | no | List connections and the apps using each one |
+| `POST github/begin`, `POST github/finish` | owner | no | Register a private GitHub App. Requires a fresh confirmation |
+| `GET github/<id>/repositories` | owner | no | List repositories the App may read, newest push first |
+| `DELETE github/<id>` | owner | no | Remove an unused connection. Requires a fresh confirmation |
 | `POST git/look` | owner | no | Ask a Git server for the key it shows. Requires a fresh confirmation, because this machine connects to that server |
 | `POST apps/git` | owner | no | Make an app whose code is on a Git server. Requires a fresh confirmation |
 | `GET stacks/<id>/git` | owner | no | Where the app takes its code from, and the public half of its key. Never a token or the private half |

@@ -30,6 +30,8 @@ data-encoding = { version = "2", default-features = false, features = ["alloc"] 
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 sha1 = { version = "0.11", default-features = false, features = ["zeroize"] }
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# GitHub App JWTs need RS256 and GitHub’s PKCS#1 or PKCS#8 PEM keys.
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
 # Takes over the socket that the system hands `serve` (systemd's socket units). Turning a file number into a
 # socket needs unsafe code; this small crate holds it, so this one has none.
 listenfd = "1"

@@ -248,6 +248,7 @@ pub(crate) struct Request<'a> {
     pub(crate) endpoint: Endpoint,
     /// Nobody at an address for nobody.
     pub(crate) caller: Option<&'a Caller>,
+    pub(crate) host: &'a str,
     pub(crate) query: &'a str,
     pub(crate) body: &'a str,
 }
@@ -327,6 +328,14 @@ pub(crate) fn answer<M: Machine + Sync>(
             | Endpoint::WebhookOf(_)
             | Endpoint::SetWebhook(_),
         ) => accounts.git(request),
+        (
+            Some(accounts),
+            Endpoint::Github
+            | Endpoint::BeginGithub
+            | Endpoint::FinishGithub
+            | Endpoint::GithubRepositories(_)
+            | Endpoint::RemoveGithub(_),
+        ) => accounts.github(request),
         (Some(accounts), Endpoint::CodeApp) => accounts.app_from_code(panel, request),
         (Some(accounts), Endpoint::BuildApp(number)) => {
             accounts.version_from_code(panel, request, number)
@@ -368,27 +377,7 @@ pub(crate) fn answer<M: Machine + Sync>(
         (
             Some(accounts),
             endpoint @ (Endpoint::AddAddress | Endpoint::GiveName | Endpoint::RemoveAddress(_)),
-        ) => {
-            let by = session(request.caller)?;
-            // Before anything is looked at: who may not, or has to give the password, learns nothing.
-            let when = accounts.change(|change, now| {
-                change.may_change_addresses(by, now)?;
-                Ok(now)
-            })?;
-            // Asked again where the change is kept: the role or the session can go while Docker is looked at.
-            let still = |change: &Change<'_>| change.may_change_addresses(by, when);
-            let book = panel.addresses()?;
-            let asker = &request.caller.ok_or_else(unknown)?.asker;
-            match endpoint {
-                Endpoint::AddAddress => book.add(asker, request.body, &still),
-                Endpoint::GiveName => book.give(asker, request.body, &still),
-                Endpoint::RemoveAddress(number) => {
-                    nothing(request.body)?;
-                    book.remove(asker, number, &still)
-                }
-                _ => Err(unknown()),
-            }
-        }
+        ) => change_address(accounts, panel, request, endpoint),
         (Some(accounts), _) => accounts.answer(request),
         (None, Endpoint::Hello) => text(&Hello {
             mode: "key",
@@ -399,6 +388,33 @@ pub(crate) fn answer<M: Machine + Sync>(
         }
         (None, _) => Err(unknown()),
     })
+}
+
+fn change_address<M: Machine + Sync>(
+    accounts: &Accounts,
+    panel: &Panel<M>,
+    request: &Request<'_>,
+    endpoint: Endpoint,
+) -> Answer {
+    let by = session(request.caller)?;
+    // Before anything is looked at: who may not, or has to give the password, learns nothing.
+    let when = accounts.change(|change, now| {
+        change.may_change_addresses(by, now)?;
+        Ok(now)
+    })?;
+    // Asked again where the change is kept: the role or the session can go while Docker is looked at.
+    let still = |change: &Change<'_>| change.may_change_addresses(by, when);
+    let book = panel.addresses()?;
+    let asker = &request.caller.ok_or_else(unknown)?.asker;
+    match endpoint {
+        Endpoint::AddAddress => book.add(asker, request.body, &still),
+        Endpoint::GiveName => book.give(asker, request.body, &still),
+        Endpoint::RemoveAddress(number) => {
+            nothing(request.body)?;
+            book.remove(asker, number, &still)
+        }
+        _ => Err(unknown()),
+    }
 }
 
 /// The number of the person who asks, when it is one.
@@ -651,6 +667,7 @@ pub(crate) fn refusal(error: &AccessError) -> Refusal {
                 "something is wrong on this machine; the log of the panel says what",
             );
         }
+        E::GitSource(error) => return super::git::git_refusal(error),
         E::NeedsConfirm => return refuse(StatusCode::FORBIDDEN, NEEDS_CONFIRM),
         E::NeedsAuthenticator => return refuse(StatusCode::FORBIDDEN, NEEDS_AUTHENTICATOR),
         E::Wait(seconds) => {
@@ -666,7 +683,9 @@ pub(crate) fn refusal(error: &AccessError) -> Refusal {
         E::Link => StatusCode::GONE,
         E::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
         E::WrongCode | E::KeyRole | E::KeyDays => StatusCode::BAD_REQUEST,
-        E::NameTaken
+        E::GithubConnected
+        | E::GithubInUse(_)
+        | E::NameTaken
         | E::LastOwner
         | E::NotFirst
         | E::AuthenticatorRequired

@@ -5,6 +5,9 @@ break something, and says so here.
 
 ## [Unreleased]
 
+- Owners can connect GitHub accounts and organizations in the panel and pick repositories for apps. Orcargo renews read access before builds and follow checks.
+- Going back to 0.20.0 needs a panel backup from before the upgrade because the database schema changed.
+
 ## [0.20.0] - 2027-01-01
 
 It is easier to begin with your own code: Node.js, Python, Go and static sites need no `Dockerfile`, and the page leads you from the first build

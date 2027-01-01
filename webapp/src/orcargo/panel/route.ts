@@ -7,17 +7,10 @@ import { useSyncExternalStore } from "react";
 export type Route =
   | { screen: "stacks" }
   | { screen: "stack"; number: number; change?: number }
+  | { screen: "settings"; github?: boolean }
   | { screen: "environment"; name: string; part: EnvironmentPart; job?: number }
   | {
-      screen:
-        | "addresses"
-        | "disk"
-        | "activity"
-        | "problems"
-        | "people"
-        | "settings"
-        | "account"
-        | "commands";
+      screen: "addresses" | "disk" | "activity" | "problems" | "people" | "account" | "commands";
     };
 
 /** The parts of the page of one environment; each has an address of its own. */
@@ -56,12 +49,13 @@ export function routeOf(hash: string): Route {
     return { screen: "stack", number: Number(second), change };
   }
   switch (first) {
+    case "settings":
+      return second === "github" ? { screen: "settings", github: true } : { screen: "settings" };
     case "addresses":
     case "disk":
     case "activity":
     case "problems":
     case "people":
-    case "settings":
     case "account":
     case "commands":
       return { screen: first };

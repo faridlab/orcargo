@@ -402,12 +402,17 @@ fn this_machine<'a>(target: &Uri, headers: &'a HeaderMap) -> Option<&'a str> {
 }
 
 /// The value of a header that is there exactly once, and is text.
-fn only<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
+pub(super) fn only<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     match (values.next(), values.next()) {
         (Some(value), None) => value.to_str().ok(),
         _ => None,
     }
+}
+
+/// The claimed callback origin must match the Host already admitted by Entry.
+pub(crate) fn panel_origin(origin: &str, host: &str) -> bool {
+    is_this_machine(host) && origin.strip_prefix("http://") == Some(host)
 }
 
 /// A browser says where a change comes from; a program need not.
@@ -449,7 +454,7 @@ fn protected(mut response: Response<Body>) -> Response<Body> {
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+             font-src 'self'; img-src data:; base-uri 'none'; form-action https://github.com; frame-ancestors 'none'",
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),

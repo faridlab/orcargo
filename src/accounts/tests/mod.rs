@@ -15,8 +15,10 @@ mod entries;
 mod every;
 mod flows;
 mod git;
+mod github;
 mod shapes;
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
@@ -124,6 +126,7 @@ struct Telegram {
     calls: Mutex<Vec<(Vec<String>, String)>>,
     /// What it answers; nothing set means that the message was taken.
     answer: Mutex<Option<Result<Output, &'static str>>>,
+    github: Mutex<VecDeque<(u16, Value)>>,
 }
 
 impl Telegram {
@@ -149,6 +152,19 @@ impl Telegram {
         assert_eq!(program, "curl");
         let args = args.iter().map(ToString::to_string).collect();
         self.calls.lock().unwrap().push((args, input.to_owned()));
+        if input.contains("https://api.github.com/") {
+            let (status, body) = self
+                .github
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("the GitHub request has a scripted answer");
+            return Ok(Output {
+                success: true,
+                stdout: format!("{body}\n{status}"),
+                stderr: String::new(),
+            });
+        }
         match self.answer.lock().unwrap().clone() {
             None => Ok(Output {
                 success: true,

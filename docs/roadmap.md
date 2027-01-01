@@ -273,7 +273,7 @@ Connecting GitHub with one click (6.10) moved to 0.21.0, so that the rest did no
 
 ## 0.21.0: daily work and trouble
 
-- [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
+- [x] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [ ] **8.1** Named tasks of an app, such as clearing a cache, from the terminal and the page; also at fixed times. `core`
 - [ ] **8.2** Alerts by webhook and email, beside Telegram; a message when a change ends. `core`
   *A webhook exists since 0.7.0, for errors in logs only.*

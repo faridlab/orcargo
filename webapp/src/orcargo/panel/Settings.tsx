@@ -8,6 +8,7 @@ import { useLook } from "../useLook";
 import { ActWindow } from "./ActWindow";
 import { Alerts } from "./Alerts";
 import { Copies } from "./Copies";
+import { GitHub, type GitHubReturn } from "./GitHub";
 import type { Me } from "./types";
 
 interface Now {
@@ -19,7 +20,19 @@ const count = (number: number, one: string, many: string) =>
   `${number} ${number === 1 ? one : many}`;
 
 /** With `sends` it is a panel that watches its apps and sends copies; the one of a workspace does neither. */
-export function Settings({ me, sends }: { me: Me; sends: boolean }) {
+export function Settings({
+  me,
+  sends,
+  githubFocused,
+  githubReturn,
+  clearGitHubReturn,
+}: {
+  me: Me;
+  sends: boolean;
+  githubFocused: boolean;
+  githubReturn: GitHubReturn | undefined;
+  clearGitHubReturn: () => void;
+}) {
   const look = useLook(() => send<Now>("settings", "GET"), 30_000);
   const [asking, setAsking] = useState(false);
   const now = look.seen?.value;
@@ -76,6 +89,12 @@ export function Settings({ me, sends }: { me: Me; sends: boolean }) {
       )}
       <Alerts me={me} />
       {sends ? <Copies me={me} /> : null}
+      <GitHub
+        owner={owner}
+        focused={githubFocused}
+        returned={githubReturn}
+        onClear={clearGitHubReturn}
+      />
       {asking ? (
         <ActWindow
           title={

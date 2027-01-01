@@ -16,7 +16,7 @@ import {
 } from "./Entries";
 import { FollowNow, FollowWindow, isOn } from "./Follow";
 import { Field } from "./fields";
-import { GitFields, type GitNow, gitButton, useGit } from "./Git";
+import { GitFields, type GitNow, gitButton, gitHubRepositoryName, useGit } from "./Git";
 import { go } from "./route";
 import { Webhook } from "./Webhook";
 
@@ -150,7 +150,19 @@ export function Code({
   return (
     <Card title="Code">
       <div className={s.form}>
-        {git ? (
+        {git?.github ? (
+          <p className={s.githubWords}>
+            Orcargo builds this app from <code>{gitHubRepositoryName(git.address)}</code> at GitHub,{" "}
+            {git.branch ? (
+              <>
+                branch <code>{git.branch}</code>
+              </>
+            ) : (
+              "the main branch"
+            )}
+            , through the connection of {git.github.account}.
+          </p>
+        ) : git ? (
           <p>
             Orcargo builds this app from <code>{git.address}</code>,{" "}
             {git.branch ? (
@@ -170,7 +182,7 @@ export function Code({
             {look.problem}
           </Callout>
         ) : null}
-        {git?.key ? (
+        {git?.key && !git.github ? (
           <>
             <Copy label="Public key of this app" value={git.key} long />
             <p className={s.quiet}>
@@ -280,6 +292,7 @@ function GitWindow({
     <ActWindow
       title={`Git server of ${stack.name}`}
       yes={gitButton(git, "Save")}
+      disabled={git.fromGitHub && !git.picked}
       onClose={onClose}
       work={() =>
         git.use(async (place) => {

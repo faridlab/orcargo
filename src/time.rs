@@ -52,6 +52,36 @@ pub fn from_words(text: &str) -> Option<u64> {
         }
     }
     let (year, month, day) = (year?, month?, day?);
+    civil_seconds(year, month, day, time.unwrap_or(0))
+}
+
+/// Seconds since 1970 from GitHub's UTC timestamps.
+pub(crate) fn from_iso_utc(text: &str) -> Option<u64> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let (year, month_day) = date.split_once('-')?;
+    let (month, day) = month_day.split_once('-')?;
+    let (hour, time) = time.split_once(':')?;
+    let (minute, second) = time.split_once(':')?;
+    let part = |text: &str, len, min, max| {
+        if text.len() != len || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u64>()
+            .ok()
+            .filter(|value| (min..=max).contains(value))
+    };
+    let year = part(year, 4, 1970, 9999)?;
+    let month = part(month, 2, 1, 12)?;
+    let day = part(day, 2, 1, 31)?;
+    let hour = part(hour, 2, 0, 23)?;
+    let minute = part(minute, 2, 0, 59)?;
+    let second = part(second, 2, 0, 59)?;
+    let moment = civil_seconds(year, month, day, hour * 3600 + minute * 60 + second)?;
+    let normalized = utc(moment);
+    (normalized.get(..10) == Some(date)).then_some(moment)
+}
+
+fn civil_seconds(year: u64, month: u64, day: u64, time: u64) -> Option<u64> {
     // `days_from_civil`, the other way round from `utc`.
     let year = if month <= 2 { year - 1 } else { year };
     let shifted_month = if month > 2 { month - 3 } else { month + 9 };
@@ -59,7 +89,7 @@ pub fn from_words(text: &str) -> Option<u64> {
     let day_of_era = year % 400 * 365 + year % 400 / 4 - year % 400 / 100 + day_of_year;
     (year / 400 * 146_097 + day_of_era)
         .checked_sub(719_468)
-        .map(|days| days * 86_400 + time.unwrap_or(0))
+        .map(|days| days * 86_400 + time)
 }
 
 #[cfg(test)]

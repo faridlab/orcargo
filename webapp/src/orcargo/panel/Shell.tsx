@@ -24,6 +24,7 @@ import { Commands } from "./Commands";
 import { Disk } from "./Disk";
 import { EnvironmentPage } from "./environment/EnvironmentPage";
 import { useNarrow, useObservations } from "./environment/observations";
+import { GitHub, useGitHubReturn } from "./GitHub";
 import type { SignOut } from "./Panel";
 import { People } from "./People";
 import { Problems } from "./Problems";
@@ -68,6 +69,8 @@ export function Shell({
   onSignOut: SignOut;
 }) {
   const route = useRoute();
+  const githubFocused = route.screen === "settings" && route.github === true;
+  const [githubReturn, clearGitHubReturn] = useGitHubReturn(me.role === "owner");
   const [opened, setMenu] = useState(false);
   // On a wide screen all of the menu is beside the screen, and nothing opens.
   const menu = useNarrow(BAR) && opened;
@@ -145,11 +148,11 @@ export function Shell({
     // Not at the first one: somebody may have opened the menu before this ran.
     if (!first.current) setMenu(false);
     if (at !== "stack" && at !== "environment") document.title = `${TITLES[at]} · Orcargo`;
-    if (!first.current || entered) main.current?.focus();
+    if ((!first.current || entered) && !githubFocused) main.current?.focus();
     first.current = false;
     // The number too: from one stack to another is a new screen.
     void place;
-  }, [place, at, entered]);
+  }, [place, at, entered, githubFocused]);
 
   // On a phone the rest of the menu lies over the screen; Escape puts it away.
   useEffect(() => {
@@ -173,7 +176,14 @@ export function Shell({
   }, [menu]);
 
   let screen: ReactNode;
-  if ((route.screen === "people" || route.screen === "settings") && !admin) {
+  if (githubFocused && !admin) {
+    screen = (
+      <>
+        <PageHead title="Settings" />
+        <GitHub owner={false} focused onClear={clearGitHubReturn} />
+      </>
+    );
+  } else if ((route.screen === "people" || route.screen === "settings") && !admin) {
     screen = (
       <>
         <PageHead title={TITLES[route.screen]} />
@@ -228,7 +238,15 @@ export function Shell({
   } else if (route.screen === "people") {
     screen = <People me={me} />;
   } else if (route.screen === "settings") {
-    screen = <Settings me={me} sends={workspace.seen?.value === null} />;
+    screen = (
+      <Settings
+        me={me}
+        sends={workspace.seen?.value === null}
+        githubFocused={githubFocused}
+        githubReturn={githubReturn}
+        clearGitHubReturn={clearGitHubReturn}
+      />
+    );
   } else if (route.screen === "account") {
     screen = <Account me={me} meChanged={meChanged} />;
   } else {

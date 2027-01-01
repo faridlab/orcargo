@@ -367,6 +367,7 @@ function NewAppFromCode({
     <ActWindow
       title="New app from code"
       yes={from === "zip" ? "Build and start" : gitButton(git, "Build and start")}
+      disabled={from === "git" && git.fromGitHub && !git.picked}
       onClose={onClose}
       work={() => (from === "zip" ? fromZip() : git.use(fromGit))}
     >
@@ -409,7 +410,13 @@ function NewAppFromCode({
         <ZipField zip={zip} />
       ) : (
         <>
-          <GitFields git={git} />
+          <GitFields
+            git={git}
+            onRepository={(repository) => {
+              const name = repository.split("/")[1]?.replace(/[^A-Za-z0-9_-]/g, "-");
+              setName((current) => current || name?.slice(0, 64) || "");
+            }}
+          />
           <FollowBox checked={follow} onChange={setFollow} />
         </>
       )}

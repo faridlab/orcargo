@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, State};
-use axum::http::header::{HeaderValue, RETRY_AFTER};
+use axum::http::header::{HeaderValue, HOST, RETRY_AFTER};
 use axum::http::{Method, Response, StatusCode, Uri};
 use axum::routing::any;
 use axum::Router;
@@ -105,6 +105,7 @@ async fn ask<M>(
     known: Option<Extension<Arc<Known>>>,
     method: Method,
     uri: Uri,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Response<Body>
 where
@@ -164,6 +165,7 @@ where
                 &accounts::Request {
                     endpoint,
                     caller: caller.as_ref(),
+                    host: super::entry::only(&headers, &HOST).unwrap_or_default(),
                     query,
                     body: &body,
                 },

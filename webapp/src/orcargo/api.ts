@@ -266,6 +266,8 @@ const PROGRAMS = 150_000;
 function patience(path: string, method: Method): number | null {
   if (path === "workspace/job") return ANSWER;
   if (method !== "GET") return null;
+  // Listing repositories may take several requests to GitHub.
+  if (/^github\/\d+\/repositories$/.test(path)) return PROGRAMS;
   return /^(stacks\/\d+\/(status|usage|check|logs)|addresses|disk)\b/.test(path)
     ? PROGRAMS
     : ANSWER;

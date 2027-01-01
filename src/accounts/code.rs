@@ -157,7 +157,10 @@ impl Accounts {
             ));
         }
         let sent = match &upload {
-            None => Sent::Git,
+            None => {
+                self.prepare_git_build(number)?;
+                Sent::Git
+            }
             Some(upload) => {
                 uploads::check(&self.data, person, upload)
                     .map_err(|error| upload_refusal(&error))?;

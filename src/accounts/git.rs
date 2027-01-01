@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{app_refusal, bad, read, session, text, Request};
 use super::entries::{given, Answers};
+use super::github::github_refusal;
 use super::Accounts;
 use crate::act;
 use crate::apps;
@@ -43,10 +44,24 @@ struct ShownKey {
     fingerprint: String,
 }
 
-/// Where the code is, and what lets the app read it.
+/// A Git server address or a repository from a connection.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Place {
+    Github(GithubPlace),
+    Direct(DirectPlace),
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Place {
+struct GithubPlace {
+    github: crate::github::Selection,
+    branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectPlace {
     address: String,
     branch: Option<String>,
     token: Option<String>,
@@ -135,8 +150,15 @@ struct Taken {
     key: Option<String>,
     /// Whether it has a token.
     token: bool,
+    github: Option<GithubSource>,
     /// Nothing when that cannot be read. No commit goes live by itself then.
     follow: Option<Follows>,
+}
+
+#[derive(Serialize)]
+struct GithubSource {
+    connection: crate::github::Connection,
+    account: String,
 }
 
 pub(super) fn git_refusal(error: &GitError) -> Refusal {
@@ -146,7 +168,9 @@ pub(super) fn git_refusal(error: &GitError) -> Refusal {
         | GitError::Token
         | GitError::NoToken
         | GitError::Silent(_) => StatusCode::BAD_REQUEST,
-        GitError::NotAgreed | GitError::Lock(LockError::Busy(_)) => StatusCode::CONFLICT,
+        GitError::GithubClosed | GitError::NotAgreed | GitError::Lock(LockError::Busy(_)) => {
+            StatusCode::CONFLICT
+        }
         GitError::Container(_) | GitError::Run(_) => StatusCode::SERVICE_UNAVAILABLE,
         // Names files of this machine.
         _ => {
@@ -182,15 +206,19 @@ pub(super) fn follow_refusal(error: &FollowError) -> Refusal {
 struct Ready {
     address: Address,
     branch: Option<Branch>,
-    access: Access,
-    new_key: bool,
+    access: ReadyAccess,
 }
 
-impl Ready {
-    /// The key that somebody has to add, when it is a new one.
-    fn key_to_add(&self, source: &Source) -> Option<String> {
-        source.public_key.clone().filter(|_| self.new_key)
-    }
+enum ReadyAccess {
+    Direct {
+        access: Access,
+        new_key: bool,
+    },
+    Github {
+        selection: crate::github::Selection,
+        token: Secret,
+        expires: crate::people::Moment,
+    },
 }
 
 impl Accounts {
@@ -212,78 +240,71 @@ impl Accounts {
                     }),
                 })
             }
-            Endpoint::GitApp => {
-                self.change(|change, now| change.may_create_app(by, now))?;
-                let NewApp {
-                    name,
-                    git,
-                    entries,
-                    follow,
-                } = read(request.body)?;
-                let name = apps::Name::parse(name).map_err(|error| bad(&error))?;
-                let entries = given(entries)?;
-                let actor = &request.caller.ok_or_else(unknown)?.asker;
-                // First, so that a server that does not answer leaves no app behind.
-                let ready = self.ready(git, None)?;
-                let (version, now) = (self.next_version()?, self.now());
-                let machine = Local::new(self.data.clone());
-                let app = self
-                    .with(|store| {
-                        build::make(
-                            store,
-                            &machine,
-                            name,
-                            &version,
-                            &entries,
-                            Some(actor),
-                            now,
-                            |change| change.may_create_app(by, now),
-                        )
-                    })
-                    .map_err(app_refusal)?;
-                let kept = app
-                    .stack
-                    .as_ref()
-                    .ok_or_else(unknown)
-                    .and_then(|stack| self.keep(stack, &ready));
-                let source = kept.map_err(|why| Refusal {
-                    message: format!(
-                        "the app is on the list, but where its code is was not kept: {}. Open it and give the address there",
-                        why.message
-                    ),
-                    ..why
-                })?;
-                if follow {
-                    self.follow_new(app.stack.as_ref().ok_or_else(unknown)?)?;
-                }
-                text(&Made {
-                    number: app.number,
-                    key: ready.key_to_add(&source),
-                })
-            }
+            Endpoint::GitApp => self.new_git_app(by, request),
             Endpoint::GitOf(number) => self.source_of(number),
             Endpoint::SetGit(number) => {
                 self.may_edit(by, number)?;
                 let place: Place = read(request.body)?;
                 let stack = self.app_of_code(number)?;
                 let ready = self.ready(place, Some(&stack))?;
-                let about = format!("{number}: {} {}", stack.name, stack.environment);
-                // Asked again: the role or the session can have gone meanwhile. Written down first, so that no change
-                // of what is built is missing in the activity.
-                self.change(|change, now| {
-                    let asker = change.may_edit_app(by, now)?;
-                    Ok(change.record(now, Some(&asker), What::GitSet, &about)?)
-                })?;
-                let source = self.keep(&stack, &ready)?;
-                text(&Set {
-                    key: ready.key_to_add(&source),
-                })
+                let key = self.keep(by, number, &stack, ready, true)?;
+                text(&Set { key })
             }
             Endpoint::FollowGit(number) => self.follow(by, number, request.body),
             Endpoint::WebhookOf(number) => self.webhook_of(number),
             Endpoint::SetWebhook(number) => self.set_webhook(by, number, request.body),
             _ => Err(unknown()),
         }
+    }
+
+    fn new_git_app(&self, by: SessionId, request: &Request<'_>) -> Answer {
+        self.change(|change, now| change.may_create_app(by, now))?;
+        let NewApp {
+            name,
+            git,
+            entries,
+            follow,
+        } = read(request.body)?;
+        let name = apps::Name::parse(name).map_err(|error| bad(&error))?;
+        let entries = given(entries)?;
+        let actor = &request.caller.ok_or_else(unknown)?.asker;
+        // First, so that a server that does not answer leaves no app behind.
+        let ready = self.ready(git, None)?;
+        let (version, now) = (self.next_version()?, self.now());
+        let machine = Local::new(self.data.clone());
+        let app = self
+            .with(|store| {
+                build::make(
+                    store,
+                    &machine,
+                    name,
+                    &version,
+                    &entries,
+                    Some(actor),
+                    now,
+                    |change| change.may_create_app(by, now),
+                )
+            })
+            .map_err(app_refusal)?;
+        let kept = app
+            .stack
+            .as_ref()
+            .ok_or_else(unknown)
+            .and_then(|stack| self.keep(by, app.number, stack, ready, false));
+        let key = kept.map_err(|why| Refusal {
+            message: format!(
+                "the app is on the list, but where its code is was not kept: {}. Open it and give the address there",
+                why.message
+            ),
+            ..why
+        })?;
+        if follow {
+            self.follow_new(app.stack.as_ref().ok_or_else(unknown)?)?;
+        }
+        text(&Made {
+            number: app.number,
+            key,
+        })
     }
 
     /// Where an app takes its code from, and whether its new commits go live by themselves.
@@ -296,6 +317,10 @@ impl Accounts {
                 token: source
                     .has_token(&stack, machine)
                     .map_err(|error| git_refusal(&error))?,
+                github: source
+                    .github
+                    .map(|selection| self.github_source(selection))
+                    .transpose()?,
                 address: source.address,
                 branch: source.branch,
                 key: source.public_key,
@@ -391,32 +416,114 @@ impl Accounts {
     }
 
     fn ready(&self, place: Place, stack: Option<&Stack>) -> Result<Ready, Refusal> {
-        let some = |text: Option<String>| text.filter(|text| !text.is_empty());
-        let made = || {
-            let address = Address::try_from(place.address)?;
-            let branch = some(place.branch).map(Branch::try_from).transpose()?;
-            let token = some(place.token).map(|token| Secret::from(token.into_bytes()));
-            let agreed = place.fingerprint.as_deref();
-            let machine = self.messenger.as_ref();
-            let (access, new_key) = Access::agreed(machine, stack, &address, token, agreed)?;
-            Ok(Ready {
+        let machine = self.messenger.as_ref();
+        match place {
+            Place::Github(GithubPlace { github, branch }) => {
+                let branch = branch_given(branch)?;
+                let key = self.github_key(github.connection).map_err(github_refusal)?;
+                let grant = crate::github::Api(machine)
+                    .grant(&key, github.repository, self.now())
+                    .map_err(github_refusal)?;
+                Ok(Ready {
+                    address: grant.address,
+                    branch,
+                    access: ReadyAccess::Github {
+                        selection: github,
+                        token: grant.token,
+                        expires: grant.expires,
+                    },
+                })
+            }
+            Place::Direct(DirectPlace {
                 address,
                 branch,
-                access,
-                new_key,
-            })
-        };
-        made().map_err(|error: GitError| git_refusal(&error))
+                token,
+                fingerprint,
+            }) => {
+                let address = Address::try_from(address).map_err(|error| git_refusal(&error))?;
+                let branch = branch_given(branch)?;
+                let token = token
+                    .filter(|token| !token.is_empty())
+                    .map(|token| Secret::from(token.into_bytes()));
+                let (access, new_key) =
+                    Access::agreed(machine, stack, &address, token, fingerprint.as_deref())
+                        .map_err(|error| git_refusal(&error))?;
+                Ok(Ready {
+                    address,
+                    branch,
+                    access: ReadyAccess::Direct { access, new_key },
+                })
+            }
+        }
     }
 
-    fn keep(&self, stack: &Stack, ready: &Ready) -> Result<Source, Refusal> {
-        Source::keep(
-            stack,
-            self.messenger.as_ref(),
-            ready.address.clone(),
-            ready.branch.clone(),
-            &ready.access,
-        )
-        .map_err(|error| git_refusal(&error))
+    fn github_source(&self, selection: crate::github::Selection) -> Result<GithubSource, Refusal> {
+        let account = self
+            .with(|store| store.github_account(selection.connection))
+            .map_err(|error| super::refusal(&error.into()))?
+            .ok_or_else(unknown)?;
+        Ok(GithubSource {
+            connection: selection.connection,
+            account,
+        })
     }
+
+    /// Connection deletion and a source write cannot pass one another in the store.
+    fn keep(
+        &self,
+        by: SessionId,
+        number: Number,
+        stack: &Stack,
+        ready: Ready,
+        edited: bool,
+    ) -> Result<Option<String>, Refusal> {
+        let machine = self.messenger.as_ref();
+        let Ready {
+            address,
+            branch,
+            access,
+        } = ready;
+        let (key, freshness) = self.change(|change, now| {
+            let asker = change.may_edit_app(by, now)?;
+            if !change.managed_app(number)? {
+                return Err(AccessError::NotFound);
+            }
+            if edited {
+                let about = format!("{number}: {} {}", stack.name, stack.environment);
+                change.record(now, Some(&asker), What::GitSet, &about)?;
+            }
+            match access {
+                ReadyAccess::Github {
+                    selection,
+                    token,
+                    expires,
+                } => {
+                    if change.github_account(selection.connection)?.is_none() {
+                        return Err(AccessError::NotFound);
+                    }
+                    Source::keep_github(stack, machine, address, branch, selection, &token)?;
+                    Ok((None, Some((selection, expires))))
+                }
+                ReadyAccess::Direct { access, new_key } => {
+                    let source = Source::keep(stack, machine, address, branch, &access)?;
+                    Ok((source.public_key.filter(|_| new_key), None))
+                }
+            }
+        })?;
+        if let Some((selection, expires)) = freshness {
+            self.github_renewals
+                .kept(stack, selection, expires)
+                .map_err(github_refusal)?;
+        }
+        Ok(key)
+    }
+}
+
+/// An empty branch is the same as letting the repository choose.
+fn branch_given(branch: Option<String>) -> Result<Option<Branch>, Refusal> {
+    branch
+        .filter(|branch| !branch.is_empty())
+        .map(Branch::try_from)
+        .transpose()
+        .map_err(|error| git_refusal(&error))
 }

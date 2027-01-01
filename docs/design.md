@@ -258,7 +258,14 @@ Without a Dockerfile, Railpack builds Node.js, Python, Go and static sites.
   `docker inspect` could show. Git gives the token only to the server that was named, also when that one points elsewhere. The key or token
   stands in one private file of the app, `git.secret`; a backup of the panel holds it, sealed. The container runs without a log of
   Docker, which would keep a copy of a new key and of the code. An address with a token in it is refused, because addresses are shown.
-- **Every app has a key of its own.** A key of a person mostly opens all of their repositories and may write.
+- **Each GitHub connection has its own private GitHub App.** A panel registers it directly with GitHub. A panel can connect
+  several accounts, and each account can give its App access to selected repositories. An App shared by all panels would
+  give one key a much wider reach.
+- **The App's client ID and private key are sealed together in the panel database.** The seal is bound to the connection number.
+  Only the panel and a terminal build can open it. Builds and the Git container get a read token for one repository from
+  `git.secret`. GitHub issues it for one hour, which limits what a copy can do. Orcargo renews it before looking for commits
+  or ordering a build. Build jobs never need the panel's vault key or passphrase.
+- **SSH uses a deploy key for each app.** A key of a person mostly opens all of their repositories and may write.
 - **A person agrees to the key of an SSH server once.** To trust it unseen would let somebody in between choose the code that runs here. For
   `https` the certificate says who it is; `http` is refused. The page sends back the fingerprint that the person saw, and the server is
   asked again: another key then means no app and no change.
@@ -368,7 +375,9 @@ Starting and stopping development stacks stays with `metaphor docker`. A second 
   This protects a copy of the database, not a machine: who can act as the owner of the folder can read the key file.
 - **A backup of the folder is one file, always sealed.** It holds the key next to what the key opens, so it is never written in plain:
   a passphrase becomes its key with Argon2id, at a higher cost than for signing in, as somebody with the file can guess without limit.
-- **It is one moment of the database,** read in one transaction while others write. It is opened again before it is called made.
+- **It is one moment of the database,** read in one transaction while others write. It includes the GitHub connections and their
+  sealed credentials. It is opened again before it is called made. Going back to 0.20.0 needs a panel backup from before the
+  upgrade because the database schema changed.
 - **A restore writes over nothing** and only where there is no database, which is written last. Sessions and links do not come back:
   one that was ended after the backup would work again. Accounts and keys do, and the command says so.
 - **The archives of apps are left out,** as they may be very large and are files that any program can copy. The command names them.

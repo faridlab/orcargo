@@ -108,6 +108,11 @@ pub(crate) enum Endpoint {
     BuildApp(Number),
     EntriesOf(Number),
     SetEntries(Number),
+    Github,
+    BeginGithub,
+    FinishGithub,
+    GithubRepositories(crate::github::Connection),
+    RemoveGithub(crate::github::Connection),
     LookAtGit,
     GitApp,
     GitOf(Number),
@@ -283,6 +288,24 @@ pub(crate) const ADDRESSES: &[Address] = &[
         person(Role::Owner),
         |id| Endpoint::SetEntries(Number(id)),
     ),
+    (Method::GET, "github", person(Role::Owner), |_| {
+        Endpoint::Github
+    }),
+    (Method::POST, "github/begin", person(Role::Owner), |_| {
+        Endpoint::BeginGithub
+    }),
+    (Method::POST, "github/finish", person(Role::Owner), |_| {
+        Endpoint::FinishGithub
+    }),
+    (
+        Method::GET,
+        "github/*/repositories",
+        person(Role::Owner),
+        |id| Endpoint::GithubRepositories(crate::github::Connection(id)),
+    ),
+    (Method::DELETE, "github/*", person(Role::Owner), |id| {
+        Endpoint::RemoveGithub(crate::github::Connection(id))
+    }),
     (Method::POST, "git/look", person(Role::Owner), |_| {
         Endpoint::LookAtGit
     }),
