@@ -406,7 +406,7 @@
     "changes": true,
     "examples": [
       {
-        "about": "An app of the panel from the Dockerfile in this folder",
+        "about": "An app of the panel from code in this folder",
         "run": "create <name> <folder>"
       },
       {
@@ -426,7 +426,7 @@
         "name": "--no-follow"
       },
       {
-        "about": "The folder with the code and its Dockerfile; the current one when it is not given",
+        "about": "The folder with the code; the current one when it is not given",
         "name": "<folder>"
       },
       {
@@ -484,7 +484,7 @@
         "name": "--yes"
       },
       {
-        "about": "The folder with the code and its Dockerfile; the current one when it is not given",
+        "about": "The folder with the code; the current one when it is not given",
         "name": "<folder>"
       },
       {

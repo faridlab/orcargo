@@ -69,7 +69,7 @@ export function ZipField({ zip, first }: { zip: ReturnType<typeof useZip>; first
           );
           zip.setFile(file);
         }}
-        hint={`It needs a Dockerfile, at the top or in its only folder. At most ${inMegabytes(MOST)}.`}
+        hint={`Put the code at the top or in the zip’s only folder. Without a Dockerfile, Orcargo builds Node.js, Python, Go and static sites. At most ${inMegabytes(MOST)}.`}
         required
         data-first={first}
       />

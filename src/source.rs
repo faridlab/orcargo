@@ -25,11 +25,14 @@ pub enum SourceError {
     /// There is no such folder.
     #[error("{0} is not a folder")]
     NoFolder(PathBuf),
-    /// Nothing says how to build it.
+    /// The default Dockerfile was left out of the copy.
+    #[error("the top-level Dockerfile was left out of the copied code; check .gitignore and keep the Dockerfile and any file it links to")]
+    LeftOutDockerfile,
+    /// A stage cannot be selected without a Dockerfile.
     #[error(
-        "{0} has no Dockerfile in the copied code; keep a top-level Dockerfile or set `build.dockerfile` in `orcargo.app.yaml`, and check `.gitignore`"
+        "orcargo.app.yaml: `build.target` needs a Dockerfile; add one or remove `build.target`"
     )]
-    NoDockerfile(PathBuf),
+    TargetWithoutDockerfile,
     /// The code settings could not be used.
     #[error(transparent)]
     CodeSettings(#[from] CodeFileError),
@@ -73,7 +76,7 @@ fn is_env(name: &str) -> bool {
 /// Whether the folder can be built at all, before anything is made for it.
 ///
 /// # Errors
-/// When it is no folder, its settings are invalid, or it has no Dockerfile.
+/// When it is no folder, its settings are invalid, or a Dockerfile it names is missing.
 pub fn check(from: &Path) -> Result<(), SourceError> {
     if !from.is_dir() {
         return Err(SourceError::NoFolder(from.to_owned()));
@@ -149,10 +152,14 @@ pub(crate) fn copy_with_settings(
         }
     }
     taken.left_out.sort();
-    let settings = settings_in(to).map_err(|error| match error {
-        SourceError::NoDockerfile(_) => SourceError::NoDockerfile(from),
-        error => error,
-    })?;
+    let original = from.join(DOCKERFILE);
+    let copied = to.join(DOCKERFILE);
+    if (original.symlink_metadata().is_ok() && copied.symlink_metadata().is_err())
+        || (original.is_file() && !copied.is_file())
+    {
+        return Err(SourceError::LeftOutDockerfile);
+    }
+    let settings = settings_in(to)?;
     Ok((taken, settings))
 }
 
@@ -167,8 +174,12 @@ fn settings_in(code: &Path) -> Result<Option<CodeFile>, SourceError> {
         if !kept {
             return Err(CodeFileError::MissingDockerfile.into());
         }
-    } else if !code.join(DOCKERFILE).is_file() {
-        return Err(SourceError::NoDockerfile(code.to_owned()));
+    } else if settings
+        .as_ref()
+        .is_some_and(|file| !file.target().is_empty())
+        && !code.join(DOCKERFILE).is_file()
+    {
+        return Err(SourceError::TargetWithoutDockerfile);
     }
     Ok(settings)
 }
@@ -391,6 +402,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dockerfile_left_out_of_the_copy_and_a_stage_without_one_are_refused() {
+        let ignored = Folder::new(
+            "ignored-default",
+            &[("Dockerfile", "x"), (".gitignore", "Dockerfile")],
+        );
+        assert!(matches!(
+            ignored.copy(),
+            Err(SourceError::LeftOutDockerfile)
+        ));
+        let target = Folder::new(
+            "stage-without-file",
+            &[(code_file::FILE, "version: 1\nbuild: {target: web}")],
+        );
+        assert!(matches!(
+            check(&target.app()),
+            Err(SourceError::TargetWithoutDockerfile)
+        ));
+        assert!(matches!(
+            target.copy(),
+            Err(SourceError::TargetWithoutDockerfile)
+        ));
+    }
+
+    #[test]
     fn the_code_file_is_a_small_regular_file_at_the_top() {
         let folder = Folder::new(
             "linked-settings",
@@ -436,7 +471,8 @@ mod tests {
             Err(SourceError::CodeSettings(CodeFileError::Key("start", _)))
         ));
         let folder = Folder::new("wrong", &[("main.py", "x")]);
-        assert!(matches!(folder.copy(), Err(SourceError::NoDockerfile(_))));
+        check(&folder.app()).unwrap();
+        assert_eq!(folder.copy().unwrap().files, 1);
         let missing = copy(
             &folder.0.join("none"),
             &folder.0.join("private"),

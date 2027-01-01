@@ -46,6 +46,7 @@ pub mod people;
 pub mod preview;
 pub mod probe;
 pub mod progress;
+mod railpack;
 pub mod release;
 pub mod report;
 pub mod restore_drill;

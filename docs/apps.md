@@ -36,15 +36,14 @@ earlier tag again. Three things to know:
 
 ## Start from code in a folder
 
-On the machine of the panel, with a `Dockerfile` in the folder of your app:
+On the machine of the panel, from the folder of your app:
 
 ```sh
 orcargo create blog .
 ```
 
 Orcargo makes the app, builds its image here and starts it. It is on the list from the first moment, so when the build fails its output stays
-on the page of the app, and `orcargo build blog .` tries again. Give it an address as any other app; the port is the one your program
-listens on.
+on the page of the app, and `orcargo build blog .` tries again. Give it an address as any other app. Use the port your program listens on.
 
 A new version later:
 
@@ -54,8 +53,8 @@ orcargo build blog .
 
 ![The window for a new app from code: a zip file or a Git server, the data folder, and the command before a start](images/code.png)
 
-**From a browser,** an owner uses **New app from code** on the page Stacks, with a zip file of the folder. The `Dockerfile` is at the top of the zip
-file, or in its only folder, as in what a Git website gives you. An `orcargo.app.yaml` can name another Dockerfile. For a new version, open the
+**From a browser,** an owner uses **New app from code** on the page Stacks, with a zip file of the folder. Put the code at the top of the zip
+file or in its only folder, as in what a Git website gives you. For a new version, open the
 app and use **New version from a zip file**: Orcargo builds it, asks, and updates; the version before goes on until then. A zip file has at most
 200 MB, and 1 GB and 100,000 files and folders when unpacked. It is removed after the build. A name in it such as `../file` is refused.
 
@@ -107,10 +106,28 @@ changes: Orcargo has no backup of that. When going back fails too, Orcargo stops
   number of archives to keep, and a last backup when it is removed. A restore drill works for catalogue apps only.
 - An `orcargo.yaml` or `compose.yaml` of the app that you changed by hand is yours: Orcargo does not write these answers into it any more, and says so.
 
+### Apps without a Dockerfile
+
+Orcargo uses a Dockerfile when there is one. Otherwise, Railpack 0.46.2 checks the top of the code and shows what it found before building.
+
+| App | Files Railpack looks for | How to choose a version |
+|---|---|---|
+| Node.js | `package.json` | Set `engines.node` in `package.json` or use `.node-version`. [Railpack Node.js docs](https://railpack.com/languages/node) |
+| Python | `requirements.txt`, `pyproject.toml`, `Pipfile` or a standard entry file such as `main.py` or `app.py` | Use `.python-version`. [Railpack Python docs](https://railpack.com/languages/python) |
+| Go | `go.mod`, `go.work` or `main.go` | Set the Go version in `go.mod`. [Railpack Go docs](https://railpack.com/languages/golang) |
+| Static site | `index.html`, `public/` or `Staticfile` | Railpack supplies Caddy. [Railpack static site docs](https://railpack.com/languages/staticfile) |
+
+Set `start` in `orcargo.app.yaml` to supply or override the start command. For example, Node.js can use the `start` script in `package.json`.
+Listen on `0.0.0.0` so the gateway can reach the app. Set `port` in `orcargo.app.yaml` to give the running app a `PORT` variable.
+Caddy uses that port and defaults to 80. Add a Dockerfile for other languages.
+
+Images are roughly 200 to 750 MB, depending on the app. Builds fetch packages over the internet and images from `ghcr.io`.
+Orcargo gives app secrets to the running app only. The process runs as root. Bring a Dockerfile to choose another user.
+
 ### Settings that travel with the code
 
 A folder, zip file or Git repository can have an `orcargo.app.yaml` at the top of the code Orcargo builds.
-Keep it and the selected Dockerfile in the copied code. Names excluded by `.gitignore` are left out.
+Keep it in the copied code, along with any Dockerfile you use. Names excluded by `.gitignore` are left out.
 
 ```yaml
 version: 1
@@ -128,7 +145,7 @@ before: ./migrate
 | `version` | Required. Use `1`. The file must be a regular file of at most 64 KB. |
 | `build.dockerfile` | A path inside the copied code, without `..`, spaces or a leading dash. The default is `Dockerfile` at the top. |
 | `build.target` | A Dockerfile stage. Its name starts with a letter. |
-| `start` | Runs with `sh -c` in place of the image's entrypoint and command. |
+| `start` | Runs in place of the image’s start command, with `sh -c` for Dockerfile builds and `bash -c` for Railpack builds. |
 | `port` | The port where the app listens, from 1 to 65535. |
 | `health` | The page Orcargo asks on that port. It starts with `/` and needs `port`. |
 | `before` | Runs with `sh` in the new version before it starts, with its data and variables. |

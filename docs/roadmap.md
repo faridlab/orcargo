@@ -265,7 +265,7 @@ The rest of what makes a build easier to begin moved to 0.20.0, so that the repa
 
 - [x] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
   command. Secrets, limits and addresses are never read from it. `build`
-- [ ] **6.9** Apps without a Dockerfile, for a few languages first. `build`
+- [x] **6.9** Apps without a Dockerfile use Railpack for Node.js, Python, Go and static sites. `build`
 - [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [ ] **6.11** New app, build output as it happens, and versions on the page. `page`
 
@@ -315,5 +315,5 @@ each other; an AI assistant; and any command that removes data as a side effect 
    design says "never deletes a volume" today. Proposed: yes, as its own act, never as a side effect.
 2. **A terminal and a file browser in the page,** as the other panels have. Proposed: named tasks first (8.1); a terminal
    later, for signed-in people only, never for keys.
-3. **Apps without a Dockerfile (6.9):** use an existing builder, or write our own for a few languages? Proposed: an existing
-   one, if it needs nothing on the server but Docker.
+3. **Apps without a Dockerfile (6.9):** decided to use Railpack inside Docker for Node.js, Python, Go and static sites.
+   A Dockerfile takes precedence and is required for other languages.

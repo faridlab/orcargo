@@ -204,12 +204,17 @@ stops during an update. What improves is that no step is forgotten and a failure
 
 ## Building an app
 
-`orcargo create` and `orcargo build` make an image using the Dockerfile in the copied code. `orcargo.app.yaml` can give a path and stage.
+`orcargo create` and `orcargo build` use the Dockerfile in the copied code when present. `orcargo.app.yaml` can give a path and stage.
+Without a Dockerfile, Railpack builds Node.js, Python, Go and static sites.
 [Apps](apps.md#start-from-code-in-a-folder) says how it is used; here is why it is so.
 
 - **The builder is our own container of BuildKit, with a limit on its memory.** `docker build --memory` was tried with a step that takes 900 MB
   and a limit of 256 MB. Docker 27.5 said nothing and let it have all. Docker 29.10 held the limit, but for each step by itself, and steps run
   side by side. A builder with a limit stopped it on both, while another container went on.
+- **Railpack already detects the runtime and prepares build steps.** Orcargo pins both images by digest so a tag change cannot replace them.
+  Planning runs in the same limited builder as the build, so there is nothing to install on the server. The plan stays outside the code copy.
+- **Railpack drops Docker’s build labels.** Orcargo builds to a temporary tag and commits the label, the chosen port and any start override.
+  It verifies the saved settings before publishing the version tag. Its package cache is shared across versions of the same app only.
 - **The price is a privileged container.** BuildKit needs that to make containers. So it is stopped after every build. After a kill of
   Orcargo itself it stays up until the next build ends.
 - **A build that takes too long is ended by stopping the builder.** Ending only the program that asked would let the build go on inside.
