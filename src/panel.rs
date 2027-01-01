@@ -108,7 +108,10 @@ type Claim<'a> = Box<dyn FnOnce(&Path) -> Result<(), Refusal> + 'a>;
 /// Where the code of a build comes from.
 pub(crate) enum Sent<'a> {
     /// A zip file.
-    File(Claim<'a>),
+    File {
+        claim: Claim<'a>,
+        name: Option<crate::build_source::ZipName>,
+    },
     /// The Git server of the app.
     Git,
 }
@@ -503,24 +506,29 @@ impl<M: Machine + Sync> Panel<M> {
         sent: Sent<'_>,
     ) -> Result<u64, Refusal> {
         let file = build::zip_file(stack, &version);
-        let git = matches!(sent, Sent::Git);
-        let order = Order::Change(job::ChangeOrder::Build { version, git });
+        let (claim, name) = match sent {
+            Sent::File { claim, name } => (Some(claim), name),
+            Sent::Git => (None, None),
+        };
+        let order = Order::Change(job::ChangeOrder::Build {
+            version,
+            git: claim.is_none(),
+            file: name,
+        });
         let jobs = Jobs::of(stack);
         // Before the file is taken, so that it can be used again.
         nothing_runs(&jobs, &order)?;
         lock::make_folder(stack).map_err(|error| failed(error.to_string()))?;
-        match sent {
-            Sent::File(claim) => claim(&file)?,
-            Sent::Git => {
-                let known =
-                    Source::of(stack, machine).map_err(|error| failed(error.to_string()))?;
-                known.ok_or_else(|| {
-                    refuse(
-                        StatusCode::CONFLICT,
-                        "this app has no Git server; give the address of its code first",
-                    )
-                })?;
-            }
+        if let Some(claim) = claim {
+            claim(&file)?;
+        } else {
+            let known = Source::of(stack, machine).map_err(|error| failed(error.to_string()))?;
+            known.ok_or_else(|| {
+                refuse(
+                    StatusCode::CONFLICT,
+                    "this app has no Git server; give the address of its code first",
+                )
+            })?;
         }
         begin_order(&jobs, stack, machine, &self.launch, who, &order).inspect_err(|_| {
             // Nobody will build it. The reason that is told is why it did not begin.

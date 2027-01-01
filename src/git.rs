@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::build_source::{self, Source as BuildSource};
 use crate::config::Stack;
 use crate::history;
 use crate::lock::{self, LockError};
@@ -85,10 +86,15 @@ cd /code
 printf '* -export-ignore -export-subst\n' > info/attributes
 timeout 600 git fetch -q --depth 1 --no-tags -- "$ORCARGO_GIT_ADDRESS" "$ORCARGO_GIT_REF" >&2
 echo "Commit $(git rev-parse FETCH_HEAD)" >&2
+title=$(set +o pipefail
+  timeout 5 git show -s --format=%s FETCH_HEAD 2>/dev/null | head -c 4096 | head -n 1
+) || title=
+printf 'Orcargo commit title: %s\n' "$title" >&2
 if git cat-file -e FETCH_HEAD:.gitmodules 2> /dev/null; then
   echo "The code names submodules. They are not fetched, so their folders are empty." >&2
 fi
 timeout 600 git archive --format=zip FETCH_HEAD | head -c "$ORCARGO_GIT_MOST""#;
+const TITLE: &str = "Orcargo commit title: ";
 
 /// Why the code cannot come from there.
 #[derive(Debug, Error)]
@@ -532,11 +538,8 @@ pub struct Commit(String);
 
 impl Commit {
     fn read(text: &str) -> Option<Self> {
-        let good = matches!(text.len(), 40 | 64)
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        good.then(|| Self(text.to_owned()))
+        (build_source::valid_commit(text) && !text.bytes().any(|byte| byte.is_ascii_uppercase()))
+            .then(|| Self(text.to_owned()))
     }
 
     /// As much of it as Git shows to people.
@@ -740,7 +743,7 @@ impl Source {
         }))
     }
 
-    /// Fetches the newest commit into the zip file `to`, which must not be there.
+    /// Fetches the newest commit into the zip file `to`, which must not be there, and reports its source.
     ///
     /// # Errors
     /// Why there is no code. The file may hold a part of it then.
@@ -750,7 +753,7 @@ impl Source {
         machine: &dyn Machine,
         to: &Path,
         show: &mut dyn FnMut(&str),
-    ) -> Result<(), GitError> {
+    ) -> Result<Option<BuildSource>, GitError> {
         let _pair = hold(stack)?;
         if Self::of(stack, machine)?.as_ref() != Some(self) {
             return Err(GitError::Replaced);
@@ -777,18 +780,24 @@ impl Source {
             .map_or_else(String::new, |branch| format!(", branch {}", branch.0));
         show(&format!("Fetching {}{from}.", self.address));
         let (mut why, mut commit) = (None, None);
+        let mut title = String::new();
+        let settings = Settings::parse("");
         let good = machine.step(FETCH, &variables, &mut |line| {
+            if let Some(text) = line.strip_prefix(TITLE) {
+                title = build_source::title(&without(&hidden, clean(&settings, text)));
+                return;
+            }
             why = why.take().or_else(|| self.reason(line));
             commit = line
                 .strip_prefix("Commit ")
                 .and_then(Commit::read)
                 .or(commit.take());
             // What a server says is a text of a stranger, and it was given the token.
-            let line = clean(&Settings::parse(""), line);
+            let line = clean(&settings, line);
             show(&without(&hidden, line));
         })?;
         // Whoever asked for it: it does not go live a second time by itself.
-        if let Some(commit) = commit {
+        if let Some(commit) = &commit {
             commit.note(stack, machine)?;
         }
         let length = std::fs::metadata(to).map_err(at(to))?.len();
@@ -796,7 +805,10 @@ impl Source {
             return Err(GitError::TooLarge);
         }
         if good {
-            return Ok(());
+            return Ok(commit.map(|commit| BuildSource::Git {
+                commit: commit.0,
+                title: title.into(),
+            }));
         }
         Err(why.unwrap_or(GitError::Failed))
     }
@@ -967,7 +979,7 @@ mod tests {
             Source::keep(&self.stack, &self.host, address(text), None, access)
         }
 
-        fn fetch(&self, source: &Source) -> (Result<(), GitError>, String) {
+        fn fetch(&self, source: &Source) -> (Result<Option<BuildSource>, GitError>, String) {
             let to = history::folder(&self.stack).join("code.zip");
             let mut said = String::new();
             let result = source.fetch(&self.stack, &self.host, &to, &mut |line| {
@@ -1010,7 +1022,7 @@ mod tests {
         // A server can say it back.
         *world.host.lines.borrow_mut() = vec!["remote: hello tok-123"];
         let (result, said) = world.fetch(&source);
-        result.unwrap();
+        assert_eq!(result.unwrap(), None);
         assert!(said.contains("remote: hello •••"), "{said}");
         let ran = world.host.ran.borrow().join("\n");
         assert!(ran.contains("git.secret"), "{ran}");
@@ -1055,7 +1067,7 @@ mod tests {
             Err(GitError::Lock(_))
         ));
         drop(held);
-        fetch(&new).unwrap();
+        assert_eq!(fetch(&new).unwrap(), None);
     }
 
     #[test]
@@ -1095,16 +1107,37 @@ mod tests {
 
     #[test]
     fn a_commit_that_was_fetched_is_written_down() {
+        const COMMIT: &str = "1234567890123456789012345678901234567890";
         let world = World::new("commit");
-        let source = world.keep("https://git.example.com/app.git", &Access::Open);
+        let source = world.keep("https://git.example.com/app.git", &token("tok-123"));
         let source = source.unwrap();
-        world.fetch(&source).0.unwrap();
+        assert_eq!(world.fetch(&source).0.unwrap(), None);
         assert_eq!(Commit::last(&world.stack, &world.host).unwrap(), None);
-        *world.host.lines.borrow_mut() =
-            vec!["Commit 1234567890123456789012345678901234567890", "more"];
-        world.fetch(&source).0.unwrap();
+        *world.host.lines.borrow_mut() = vec![
+            "Commit 1234567890123456789012345678901234567890",
+            "Orcargo commit title: A \u{202e}new\t page tok-123",
+            "more",
+        ];
+        let (fetched, said) = world.fetch(&source);
+        assert_eq!(
+            fetched.unwrap(),
+            Some(BuildSource::Git {
+                commit: COMMIT.to_owned(),
+                title: "A new page •••".into()
+            })
+        );
+        assert!(!said.contains("tok-123") && !said.contains(TITLE));
+        assert!(said.contains(&format!("Commit {COMMIT}\n")));
         let last = Commit::last(&world.stack, &world.host).unwrap().unwrap();
         assert_eq!(last.short(), "1234567");
+        world.host.lines.borrow_mut().remove(1);
+        assert_eq!(
+            world.fetch(&source).0.unwrap(),
+            Some(BuildSource::Git {
+                commit: COMMIT.to_owned(),
+                title: "".into()
+            })
+        );
     }
 
     #[test]

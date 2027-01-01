@@ -113,6 +113,11 @@ const STAGES: Record<StageState, { word: string; Shape: typeof IconCheck }> = {
   unknown: { word: "Not known", Shape: IconQuestionMark },
 };
 
+/** What stands between backticks is code. */
+const withCode = (text: string) =>
+  // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one text keep their places
+  text.split("`").map((part, place) => (place % 2 === 1 ? <code key={place}>{part}</code> : part));
+
 /**
  * A process as its stages, in their order: which are done, where it is, where it stopped. Every stage says its
  * state in words. `live` is for a process that runs now: only then the stage it is at moves.
@@ -152,7 +157,7 @@ export function Flow({
             <span className={s.stageText}>
               <span className={s.stageName}>{one.name}</span>
               <span className={s.stageWord}>{one.word ?? word}</span>
-              {one.note ? <span className={s.stageNote}>{one.note}</span> : null}
+              {one.note ? <span className={s.stageNote}>{withCode(one.note)}</span> : null}
               {one.detail ? <code className={s.stageDetail}>{one.detail}</code> : null}
             </span>
           </li>

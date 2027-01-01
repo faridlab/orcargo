@@ -33,6 +33,7 @@ struct Docker {
     steps_work: AtomicBool,
     /// Every time a log was asked for.
     read_logs: Mutex<Vec<String>>,
+    source_looks: Mutex<Vec<Vec<String>>>,
 }
 
 impl Docker {
@@ -95,6 +96,29 @@ impl Machine for Shared {
         }
         if line.starts_with("docker image ls") {
             return Ok(good("2.0\n1.0\n"));
+        }
+        if args.starts_with(&["image", "inspect"])
+            && args
+                .iter()
+                .any(|arg| arg.contains("io.github.faridlab.orcargo.source"))
+        {
+            let labels = args[4..]
+                .iter()
+                .map(|tag| {
+                    let label = if tag.ends_with(":2.0") {
+                        json!({"commit": "a".repeat(40), "title": "Add a page"})
+                    } else {
+                        json!({"file": "shop.zip"})
+                    };
+                    json!(label.to_string()).to_string()
+                })
+                .collect::<Vec<_>>();
+            self.0
+                .source_looks
+                .lock()
+                .unwrap()
+                .push(args[4..].iter().map(|tag| (*tag).to_owned()).collect());
+            return Ok(good(&labels.join("\n")));
         }
         if line == "sh -c ./list.sh" {
             return Ok(good("1799999000 daily.sql\n1799990000 older.sql\n"));
@@ -878,12 +902,29 @@ fn the_page_lists_the_earlier_versions_and_starts_one() {
             (&json!("2.0"), &json!(true))
         );
         assert_eq!(seen["blocked"], Value::Null);
+        assert_eq!(seen["format"], 1);
+        assert_eq!(
+            seen["source"],
+            json!({"commit":"a".repeat(40), "title":"Add a page"})
+        );
         let first = &seen["earlier"][0];
         assert_eq!(
             (&first["version"], &first["started"], &first["backup"]),
             (&json!("1.0"), &json!(1_799_980_100), &json!(1_799_990_000))
         );
         assert_eq!(first["refused"], Value::Null);
+        assert_eq!(first["source"], json!({"file":"shop.zip"}));
+        assert_eq!(seen["earlier"][1]["source"], Value::Null);
+        let looks = docker.source_looks.lock().unwrap();
+        assert_eq!(looks.len(), 1);
+        assert_eq!(
+            looks[0]
+                .iter()
+                .map(|tag| tag.rsplit_once(':').unwrap().1)
+                .collect::<Vec<_>>(),
+            ["2.0", "1.0"]
+        );
+        drop(looks);
         // Its image was removed.
         assert!(seen["earlier"][1]["refused"]
             .as_str()

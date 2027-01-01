@@ -118,9 +118,12 @@ export interface RestorePoints {
   can_backup: boolean;
 }
 
+export type VersionSource = { commit: string; title: string } | { file: string };
+
 /** A version that ran before the one in use. */
 export interface EarlierVersion {
   version: string;
+  source: VersionSource | null;
   /** When it was last started, in seconds since 1970; null when that is not written down. */
   started: number | null;
   /** When the newest backup was made while it ran; null when there is none. */
@@ -132,6 +135,7 @@ export interface EarlierVersion {
 /** The last versions before the one in use, the last one that ran first. */
 export interface Versions {
   version: string;
+  source: VersionSource | null;
   /** Whether Orcargo makes backups of the data, so that there is a choice about it. */
   data: boolean;
   /** Why nobody can go back now, whatever the version; null when that can be done. */

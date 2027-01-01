@@ -14,8 +14,8 @@ import {
   type Stack,
 } from "./api";
 import { EarlierVersions } from "./EarlierVersions";
-import { attemptEnding, attemptStages, NOT_VERIFIED, type Stage } from "./flow";
-import { JobWindow } from "./JobWindow";
+import { attemptEnding, attemptStages, buildVersion, NOT_VERIFIED, type Stage } from "./flow";
+import { firstParagraph, JobWindow } from "./JobWindow";
 import { LogWindow } from "./LogWindow";
 import s from "./page.module.css";
 import { ActWindow } from "./panel/ActWindow";
@@ -26,6 +26,7 @@ import { byWhom, who } from "./panel/who";
 import { Button, Detail, Flow, Mark, moment, Sentence, State, When, Window } from "./parts";
 import { RestorePoints } from "./RestorePoints";
 import {
+  HIDDEN,
   hiddenOnce,
   type Report,
   running as runningOf,
@@ -81,6 +82,8 @@ export function StackView({
   diskAt,
   change,
   onChangeClosed,
+  retryFirstBuild,
+  buildAddresses,
 }: {
   number: number;
   stack: Stack;
@@ -98,18 +101,26 @@ export function StackView({
   /** A change to show at once, by its number. */
   change?: number;
   onChangeClosed?: () => void;
+  retryFirstBuild?: ReactNode;
+  buildAddresses?: Address[];
 }) {
   const status = useLook(() => api.status(number), EVERY);
   const usage = useLook(() => api.usage(number), EVERY);
   const history = useLook(() => api.history(number), EVERY);
   // A viewer may not read one change, only the list of them.
-  const job = useLook<Pick<Job, "running" | "title" | "question">>(
+  const job = useLook<Pick<Job, "id" | "running" | "title" | "question" | "problem">>(
     () =>
       mayOperate
         ? api.job(number, Number.MAX_SAFE_INTEGER)
         : api.jobs(number).then((all) => {
-            const one = all.find((head) => head.running);
-            return { running: one !== undefined, title: one?.title ?? "", question: null };
+            const one = all.find((head) => head.running) ?? all[0];
+            return {
+              id: one?.id ?? 0,
+              running: one?.running ?? false,
+              title: one?.title ?? "",
+              question: null,
+              problem: one?.problem ?? null,
+            };
           }),
     5_000,
   );
@@ -138,9 +149,38 @@ export function StackView({
   const unfinished =
     last !== undefined && last.ending !== "succeeded" && last.ending !== "restored";
   const changes = changesOf(attempts, activity.seen?.value ?? [], more);
+  // The list is asked less often, and can still call a change running that ended. One that ended never runs again.
+  const newest = job.seen?.value;
   const running = Boolean(
-    job.seen?.value.running || activity.seen?.value.some((one) => one.running),
+    newest?.running || activity.seen?.value.some((one) => one.running && one.id !== newest?.id),
   );
+  const seenHistory = history.problem ? undefined : history.seen?.value;
+  const neverStarted =
+    stack.from_code &&
+    seenHistory &&
+    seenHistory.next == null &&
+    !attempts.some((one) => one.ending === "succeeded" || one.ending === "restored");
+  const knownBuild = activity.problem
+    ? undefined
+    : activity.seen?.value.find((one) => buildVersion(one.title));
+  const latest = job.problem ? undefined : job.seen?.value;
+  const firstBuild = neverStarted
+    ? latest && buildVersion(latest.title) && latest.id >= (knownBuild?.id ?? 0)
+      ? latest
+      : knownBuild
+    : undefined;
+  // The history can tell of the start before the change itself has ended: it is the first build until then.
+  const [firstId, setFirstId] = useState<number>();
+  const begun = firstBuild?.running ? firstBuild.id : undefined;
+  useEffect(() => {
+    if (begun !== undefined) setFirstId(begun);
+  }, [begun]);
+  const isFirst = latest !== undefined && latest.id === firstId;
+  const firstBuilding = begun !== undefined || (isFirst && latest.running);
+  const firstProblem = firstBuild && !running ? firstBuild.problem : null;
+  const crashed = report?.services?.find(
+    (one) => one.container && standingOf(one) !== "ok",
+  )?.container;
   // The short question every five seconds is the first to notice that nobody answers any more.
   const silent = job.problem !== null && job.status === null;
   const old = status.problem !== null || silent;
@@ -149,6 +189,8 @@ export function StackView({
   // What was seen before a change ended says nothing about now.
   const [ended, setEnded] = useState<Date | null>(null);
   const waiting = ended !== null && (status.seen?.at ?? 0) < ended && !old;
+  // Right after the first build the old look still says that there is no image.
+  const notYet = firstBuilding || (isFirst && waiting);
   // Nothing is offered on top of what may be old, or beside another change.
   const held = running || old || waiting || !report || historyUnavailable;
   const mayStart = !held && !unfinished;
@@ -170,8 +212,8 @@ export function StackView({
               : null;
 
   useEffect(() => {
-    document.title = `${old ? "(?) " : report?.outcome === "fail" ? "(!) " : ""}${stack.managed ? stack.name : `${stack.name}, ${stack.environment}`} · Orcargo`;
-  }, [old, report, stack]);
+    document.title = `${old ? "(?) " : !firstBuilding && report?.outcome === "fail" ? "(!) " : ""}${stack.managed ? stack.name : `${stack.name}, ${stack.environment}`} · Orcargo`;
+  }, [old, report, stack, firstBuilding]);
 
   /** Sends an order of a window, which stays open and says why when it is refused. */
   const orderHere = async (order: Order) => {
@@ -235,7 +277,31 @@ export function StackView({
 
   return (
     <div className={s.stack}>
-      {unfinished && !running && last ? (
+      {firstProblem && firstBuild ? (
+        <Callout tone="bad" title="The first version did not start" role="alert">
+          <div className={s.said}>
+            <p className={s.why}>
+              <Sentence>{mayOperate ? firstParagraph(firstProblem) : HIDDEN}</Sentence>
+            </p>
+            {retryFirstBuild ? null : <p>An owner can build a new version under Code.</p>}
+            {mayOperate ? (
+              <div className={s.actions}>
+                {retryFirstBuild}
+                <Button onClick={() => setOpen({ what: "job", only: firstBuild.id })}>
+                  See the output
+                </Button>
+                {/* Why an app stops by itself is mostly in what it wrote, and not in what Orcargo did. */}
+                {crashed ? (
+                  <Button onClick={() => setOpen({ what: "log", name: crashed })}>
+                    See the log of the app
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </Callout>
+      ) : null}
+      {!firstProblem && unfinished && !running && last ? (
         <section className={s.trouble} role="alert">
           <h2 className={s.troubleTitle}>
             <IconAlertTriangle size={18} stroke={1.8} aria-hidden />
@@ -262,10 +328,16 @@ export function StackView({
           <p className={s.summary} role="status">
             {old || waiting ? (
               <State>Out of date</State>
-            ) : report ? (
+            ) : report && !firstBuilding ? (
               <Mark outcome={standing(report)} />
             ) : null}
-            <strong>{report && !waiting ? summary(report) : "Checking the stack…"}</strong>
+            <strong>
+              {firstBuilding
+                ? "Building its first version"
+                : report && !waiting
+                  ? summary(report)
+                  : "Checking the stack…"}
+            </strong>
           </p>
           <p className={s.facts}>
             {stack.version ? (
@@ -273,7 +345,12 @@ export function StackView({
                 Version <strong>{stack.version}</strong>
               </span>
             ) : null}
-            {report && !old && !waiting && standing(report) !== "runs" && runningOf(report) ? (
+            {!firstBuilding &&
+            report &&
+            !old &&
+            !waiting &&
+            standing(report) !== "runs" &&
+            runningOf(report) ? (
               <span>{runningOf(report)}</span>
             ) : null}
             {status.seen ? <LastChecked at={status.seen.at} /> : null}
@@ -291,7 +368,7 @@ export function StackView({
         <div className={s.nowActs}>
           <div className={s.actions}>
             {/* An unfinished update offers its own ways out above, and no second one here. */}
-            {mayOperate && stack.can_update && !ways ? (
+            {mayOperate && stack.can_update && !ways && !firstBuilding && !firstProblem ? (
               <Button tone="main" disabled={held} onClick={() => setOpen({ what: "update" })}>
                 Update…
               </Button>
@@ -345,18 +422,20 @@ export function StackView({
 
       {running && open?.what !== "job" ? (
         <Callout
-          title={`${job.seen?.value.title ?? "A change"} is running`}
+          title={firstBuilding ? undefined : `${job.seen?.value.title ?? "A change"} is running`}
           action={
             mayOperate ? (
-              <Button tone="main" onClick={() => setOpen({ what: "job" })}>
+              <Button tone="main" onClick={() => setOpen({ what: "job", only: begun })}>
                 Show progress
               </Button>
             ) : undefined
           }
         >
-          {job.seen?.value.question
-            ? "It waits for your answer."
-            : "It keeps running if you leave this page."}
+          {firstBuilding && !job.seen?.value.question
+            ? "The app starts automatically when the build is done, and you can leave this page."
+            : job.seen?.value.question
+              ? "It waits for your answer."
+              : "It keeps running if you leave this page."}
         </Callout>
       ) : null}
       {old ? (
@@ -383,6 +462,7 @@ export function StackView({
                       ? undefined
                       : usage.seen?.value.find((u) => u.name === one.container)
                   }
+                  notYet={notYet}
                   mayStart={mayStart}
                   mayStop={!held}
                   mayOperate={mayOperate}
@@ -414,6 +494,7 @@ export function StackView({
               report={report}
               told={unfinished && !running ? "last update" : undefined}
               diskAt={diskAt}
+              notYet={notYet}
             />
           </Card>
         ) : null}
@@ -505,6 +586,7 @@ export function StackView({
           stack={number}
           environment={stack.environment}
           only={open.only}
+          buildAddresses={buildAddresses}
           next={
             ways && !running ? (
               <>
@@ -684,6 +766,7 @@ function BackupCard({
 function ServiceRow({
   one,
   usage,
+  notYet,
   mayStart,
   mayStop,
   mayOperate,
@@ -692,6 +775,8 @@ function ServiceRow({
 }: {
   one: Service;
   usage: { cpu: string; memory: string } | undefined;
+  /** The app is being built for the first time, or that ended and nothing looked since. */
+  notYet: boolean;
   mayStart: boolean;
   mayStop: boolean;
   mayOperate: boolean;
@@ -704,7 +789,11 @@ function ServiceRow({
   return (
     <li className={s.row}>
       <span className={s.mark}>
-        <Mark outcome={standingOf(one)} />
+        {notYet ? (
+          <State>{one.container ? "First version starting" : "Waiting for the build"}</State>
+        ) : (
+          <Mark outcome={standingOf(one)} />
+        )}
       </span>
       <span className={s.what}>
         <span className={s.name}>
@@ -781,28 +870,40 @@ function ServiceRow({
   );
 }
 
-function Findings({ report, told, diskAt }: { report: Report; told?: string; diskAt?: string }) {
+function Findings({
+  report,
+  told,
+  diskAt,
+  notYet = false,
+}: {
+  report: Report;
+  told?: string;
+  diskAt?: string;
+  notYet?: boolean;
+}) {
   const say = hiddenOnce();
   return (
     <ul className={s.rows}>
-      {report.findings.map((one) => (
-        <li key={`${one.label}/${one.detail}`} className={s.row}>
-          <span className={s.mark}>
-            <Mark outcome={standingOf(one)} />
-          </span>
-          <span className={s.what}>
-            <span className={s.name}>{one.label}</span>
-            <span className={s.quiet}>
-              {one.label === told ? "See the notice above." : <Detail one={one} say={say} />}
+      {report.findings
+        .filter((one) => !notYet || one.label !== "application")
+        .map((one) => (
+          <li key={`${one.label}/${one.detail}`} className={s.row}>
+            <span className={s.mark}>
+              <Mark outcome={standingOf(one)} />
             </span>
-            {one.label === "disk" && diskAt ? (
-              <a className={s.alertLink} href={diskAt}>
-                What uses the disk
-              </a>
-            ) : null}
-          </span>
-        </li>
-      ))}
+            <span className={s.what}>
+              <span className={s.name}>{one.label}</span>
+              <span className={s.quiet}>
+                {one.label === told ? "See the notice above." : <Detail one={one} say={say} />}
+              </span>
+              {one.label === "disk" && diskAt ? (
+                <a className={s.alertLink} href={diskAt}>
+                  What uses the disk
+                </a>
+              ) : null}
+            </span>
+          </li>
+        ))}
     </ul>
   );
 }

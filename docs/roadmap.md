@@ -267,7 +267,8 @@ The rest of what makes a build easier to begin moved to 0.20.0, so that the repa
   command. Secrets, limits and addresses are never read from it. `build`
 - [x] **6.9** Apps without a Dockerfile use Railpack for Node.js, Python, Go and static sites. `build`
 - [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
-- [ ] **6.11** New app, build output as it happens, and versions on the page. `page`
+- [x] **6.11** New app, build output as it happens, and versions on the page. `build` `page`
+  The build job and the versions response supply the stages and source shown by the page.
 
 ## 0.21.0: daily work and trouble
 

@@ -53,7 +53,19 @@ fn a_file_far_larger_than_any_other_request_becomes_an_app_that_is_built() {
             .status,
         400
     );
-    let body = json!({ "name": "blog", "upload": id });
+    let wrong_file = json!({ "name": "blog", "upload": id, "file": "bad\n.zip" });
+    assert_eq!(
+        world
+            .send(
+                "POST",
+                "apps/code",
+                Some(&ann.token),
+                &wrong_file.to_string()
+            )
+            .status,
+        400
+    );
+    let body = json!({ "name": "blog", "upload": id, "file": "some/folder/blog.zip" });
     let made = world.ok("POST", "apps/code", &ann, &body);
     let apps = stacks_of(&world.accounts);
     let stack = apps[0].stack.as_ref().unwrap();
@@ -184,23 +196,27 @@ fn a_new_version_is_built_only_for_an_app_from_code() {
         id: ann.id,
         name: "ann".to_owned(),
     };
-    let ask = |number, version: &str| {
+    let ask = |number, version: &str, name| {
         let version = version.parse().unwrap();
-        let file = Sent::File(Box::new(|to| {
-            std::fs::write(to, "PK").unwrap();
-            Ok(())
-        }));
+        let file = Sent::File {
+            claim: Box::new(|to| {
+                std::fs::write(to, "PK").unwrap();
+                Ok(())
+            }),
+            name,
+        };
         panel.build_app(number, &who, version, file)
     };
     assert_eq!(
-        ask(Number(1), "2").unwrap_err().status,
+        ask(Number(1), "2", None).unwrap_err().status,
         409,
         "from an image"
     );
-    assert_eq!(ask(Number(9), "2").unwrap_err().status, 404);
+    assert_eq!(ask(Number(9), "2", None).unwrap_err().status, 404);
     // Another build does not wait for the first one to end; everything else does.
-    ask(blog.number, "20261230-100001").unwrap();
-    ask(blog.number, "20261230-100002").unwrap();
+    ask(blog.number, "20261230-100001", None).unwrap();
+    let name = crate::build_source::ZipName::from_request("folder/blog.zip").unwrap();
+    ask(blog.number, "20261230-100002", Some(name)).unwrap();
     let orders: Vec<_> = begun
         .lock()
         .unwrap()
@@ -211,7 +227,7 @@ fn a_new_version_is_built_only_for_an_app_from_code() {
         orders,
         [
             r#"{"do":"build","version":"20261230-100001"}"#,
-            r#"{"do":"build","version":"20261230-100002"}"#
+            r#"{"do":"build","version":"20261230-100002","file":"blog.zip"}"#
         ]
     );
     let stack = blog.stack.unwrap();

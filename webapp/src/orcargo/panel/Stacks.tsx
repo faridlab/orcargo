@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { api, type Stack, send } from "../api";
+import { buildVersion } from "../flow";
 import { JobWindow } from "../JobWindow";
 import s from "../page.module.css";
 import { Button, Mark, PageHead, State } from "../parts";
@@ -12,7 +13,7 @@ import { type Look, useLook } from "../useLook";
 import { ActWindow } from "./ActWindow";
 import { AddressLink } from "./AddressLinks";
 import { BackupsKept } from "./BackupsKept";
-import { buildFromGit, Code, listed, useZip, ZipField } from "./Code";
+import { buildFromGit, Code, listed, useCode, useZip, ZipField } from "./Code";
 import { CopyCommand, shellArgument } from "./Commands";
 import { EntryFields, useEntries } from "./Entries";
 import type { Observations } from "./environment/observations";
@@ -22,7 +23,7 @@ import { GitFields, gitButton, useGit } from "./Git";
 import { go, type Route } from "./route";
 import { atLeast } from "./session";
 import { type Address, addressesOf } from "./states";
-import type { Me, Watch } from "./types";
+import type { Entry, Me, Watch } from "./types";
 import { Variables } from "./Variables";
 import { type Workspace, WorkspaceEnvironments } from "./Workspace";
 
@@ -31,6 +32,7 @@ export function Stacks({
   me,
   stacks,
   problems,
+  activity,
   addresses,
   workspace,
   observations,
@@ -39,6 +41,7 @@ export function Stacks({
   me: Me;
   stacks: Look<Stack[]>;
   problems: Watch[] | undefined;
+  activity: Entry[] | undefined;
   addresses: Address[] | undefined;
   workspace: Look<Workspace | null>;
   observations: Observations;
@@ -84,7 +87,7 @@ export function Stacks({
         after
         lead={!project && all && parts ? <Tally count={all.length} parts={parts} /> : undefined}
         actions={
-          !project && me.role === "owner" ? (
+          !project && all?.length !== 0 && me.role === "owner" ? (
             <>
               <Button onClick={() => setCreating("image")}>New app from an image</Button>
               <Button onClick={() => setCreating("code")}>New app from code</Button>
@@ -166,10 +169,26 @@ export function Stacks({
       ) : null}
       {all?.length === 0 && !project ? (
         <Card title="No stacks yet">
-          <p>
-            A stack is added in a terminal of the machine, with{" "}
-            <code>orcargo stacks add &lt;folder&gt;:&lt;environment&gt;</code>.
-          </p>
+          <div className={s.form}>
+            {me.role === "owner" ? (
+              <>
+                <p>You can create an app here from code, an image or the catalogue.</p>
+                <div className={s.actions}>
+                  <Button tone="main" onClick={() => setCreating("code")}>
+                    New app from code
+                  </Button>
+                  <Button onClick={() => setCreating("image")}>New app from an image</Button>
+                  <Button onClick={() => setCreating("catalogue")}>
+                    New app from the catalogue
+                  </Button>
+                </div>
+              </>
+            ) : null}
+            <p>
+              To list a stack that already runs, an administrator of the machine can run{" "}
+              <code>orcargo stacks add &lt;folder&gt;:&lt;environment&gt;</code> in a terminal.
+            </p>
+          </div>
         </Card>
       ) : null}
       {other && other.length > 0 ? (
@@ -185,6 +204,15 @@ export function Stacks({
                 <StackRow
                   key={one.number}
                   stack={one}
+                  building={
+                    activity?.some(
+                      (entry) =>
+                        entry.source === "job" &&
+                        entry.stack === one.number &&
+                        entry.running &&
+                        buildVersion(entry.title),
+                    ) ?? false
+                  }
                   alerts={problems?.find((watch) => watch.number === one.number)?.problems.length}
                   onRank={onRank}
                   addresses={addressesOf(addresses, one.number)}
@@ -313,10 +341,10 @@ function NewAppFromCode({
   const [follow, setFollow] = useState(true);
   const entries = useEntries();
   const fromZip = async () => {
-    const app = await zip.use((upload) =>
+    const app = await zip.use((source) =>
       send<{ number: number; id: number }>("apps/code", "POST", {
         name,
-        upload,
+        ...source,
         entries: entries.said,
       }),
     );
@@ -444,6 +472,7 @@ function tallyOf(all: number[]) {
       [of(BROKEN), "crit", "to fix"],
       [of(DOUBTFUL), "warn", "to look at"],
       [of(UNKNOWN), "neutral", "not checked"],
+      [of(BUILDING), "neutral", "building a first version"],
       [of(RUNS), "neutral", "running"],
       [of(WELL), "good", "good"],
     ] as const
@@ -469,8 +498,9 @@ const BROKEN = 0;
 const DOUBTFUL = 1;
 const UNKNOWN = 2;
 /** Nothing is wrong, and not everything has a check: beside the good ones, and not called good. */
-const RUNS = 3;
-const WELL = 4;
+const BUILDING = 3;
+const RUNS = 4;
+const WELL = 5;
 const RANK = {
   fail: BROKEN,
   warn: DOUBTFUL,
@@ -482,12 +512,14 @@ const RANK = {
 
 function StackRow({
   stack,
+  building,
   alerts,
   onRank,
   addresses,
   onGone,
 }: {
   stack: Stack;
+  building: boolean;
   alerts: number | undefined;
   addresses: Address[];
   onRank: (number: number, rank: number) => void;
@@ -506,7 +538,21 @@ function StackRow({
   useEffect(() => {
     if (status.status === 404) gone.current();
   }, [status.status]);
-  const rank = unusable || alerts ? BROKEN : report && !old ? RANK[standing(report)] : UNKNOWN;
+  const firstBuilding =
+    stack.from_code &&
+    building &&
+    report &&
+    !old &&
+    !report.findings.some((one) => one.label === "last update") &&
+    report.services?.length &&
+    report.services.every((one) => !one.container);
+  const rank = firstBuilding
+    ? BUILDING
+    : unusable || alerts
+      ? BROKEN
+      : report && !old
+        ? RANK[standing(report)]
+        : UNKNOWN;
   useEffect(() => onRank(stack.number, rank), [onRank, stack.number, rank]);
   return (
     <li className={`${s.row} ${s.opens}`} aria-label={`${stack.name} ${stack.environment}`}>
@@ -515,6 +561,8 @@ function StackRow({
           <State tone="crit">Cannot be used</State>
         ) : old ? (
           <State>{report ? "Out of date" : "Not checked"}</State>
+        ) : firstBuilding ? (
+          <State>Building its first version</State>
         ) : report ? (
           <Mark outcome={standing(report)} />
         ) : (
@@ -530,9 +578,13 @@ function StackRow({
           <span className={s.quiet}>{faultOf(stack.problem ?? "").short}</span>
         ) : (
           <>
-            <span className={s.quiet}>{old ? status.problem : report ? wrong(report) : null}</span>
+            <span className={s.quiet}>
+              {old ? status.problem : report && !firstBuilding ? wrong(report) : null}
+            </span>
             <span className={`${s.quiet} ${s.narrowOnly}`}>
-              {[stack.version, report && !old ? running(report) : null].filter(Boolean).join(" · ")}
+              {[stack.version, report && !old && !firstBuilding ? running(report) : null]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </>
         )}
@@ -544,7 +596,7 @@ function StackRow({
             ) : null}
           </span>
         ) : null}
-        {alerts ? (
+        {alerts && !firstBuilding ? (
           <span className={s.quiet}>
             The alerts see {alerts} {alerts === 1 ? "problem" : "problems"}.
           </span>
@@ -553,7 +605,9 @@ function StackRow({
       {unusable ? null : (
         <span className={s.meta}>
           {stack.version ? <strong>{stack.version}</strong> : null}
-          {report && !old && running(report) ? <span>{running(report)}</span> : null}
+          {report && !old && !firstBuilding && running(report) ? (
+            <span>{running(report)}</span>
+          ) : null}
         </span>
       )}
       <IconChevronRight className={s.chevron} size={18} stroke={1.8} aria-hidden />
@@ -729,12 +783,15 @@ export function StackPage({
   stacks,
   addresses,
   onTakenOff,
+  onChange,
 }: {
   me: Me;
   route: Extract<Route, { screen: "stack" }>;
   stacks: Look<Stack[]>;
   addresses: Address[] | undefined;
   onTakenOff: (number: number) => void;
+  /** A change of this stack ended. */
+  onChange: () => void;
 }) {
   // How many changes ended while this page is open: what a backup leaves is read again after each.
   const [changes, setChanges] = useState(0);
@@ -749,6 +806,18 @@ export function StackPage({
     if (!stack || stack.problem) document.title = `${title} · Orcargo`;
   }, [title, stack]);
   const app = stack?.managed && !stack.problem && !stack.removed && me.role === "owner";
+  const code = useCode({
+    number: route.number,
+    enabled: !!app && !!stack?.from_code,
+    changes,
+    change: route.change,
+  });
+  const retryFirstBuild =
+    app && !code.look.problem && code.git !== undefined ? (
+      <Button tone="main" onClick={() => code.setOpen(code.git ? "firstGit" : "firstZip")}>
+        {code.git ? "Build the newest commit…" : "Send a new zip file…"}
+      </Button>
+    ) : undefined;
   return (
     <>
       <header className={s.pageHead}>
@@ -794,9 +863,14 @@ export function StackPage({
           number={stack.number}
           stack={stack}
           addresses={addressesOf(addresses, stack.number)}
+          buildAddresses={
+            me.role === "owner" && addresses ? addressesOf(addresses, stack.number) : undefined
+          }
+          retryFirstBuild={retryFirstBuild}
           onChange={() => {
             stacks.again();
             setChanges((count) => count + 1);
+            onChange();
           }}
           mayOperate={atLeast(me.role, "operator")}
           mayRestore={atLeast(me.role, "owner")}
@@ -816,9 +890,7 @@ export function StackPage({
           onChangeClosed={() => go(`stacks/${stack.number}`)}
         />
       )}
-      {app && stack.from_code ? (
-        <Code key={`code/${stack.number}`} stack={stack} changes={changes} change={route.change} />
-      ) : null}
+      {app && stack.from_code ? <Code stack={stack} code={code} /> : null}
       {app ? <Variables key={stack.number} number={stack.number} /> : null}
       {stack && atLeast(me.role, "admin") ? (
         <section className={s.careful} aria-labelledby="careful">

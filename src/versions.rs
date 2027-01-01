@@ -11,6 +11,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::build;
+use crate::build_source::{self, Source as BuildSource};
 use crate::config::Stack;
 use crate::history::{Ending, History, HistoryError, Kind};
 use crate::image_app;
@@ -52,6 +53,8 @@ pub enum VersionsError {
 pub struct Earlier {
     /// The version.
     pub version: Version,
+    /// What the image was built from, when known.
+    pub source: Option<BuildSource>,
     /// When it was last started, in seconds since 1970; nothing when that is not written down.
     pub started: Option<u64>,
     /// When the newest backup with its data was made; nothing when there is none.
@@ -67,6 +70,8 @@ pub struct Versions {
     pub format: u32,
     /// The version in use, by the env file.
     pub version: Version,
+    /// What the version in use was built from, when known.
+    pub source: Option<BuildSource>,
     /// Whether Orcargo makes backups of the data, so there is a choice about it.
     pub data: bool,
     /// Why nobody can go back now, whatever the version; nothing when that can be done.
@@ -164,6 +169,7 @@ pub fn list(stack: &Stack, machine: &dyn Machine) -> Result<Versions, VersionsEr
             backups.extend(backup.cloned());
             let gone = here.as_ref().is_some_and(|here| !here.contains(&version));
             Earlier {
+                source: None,
                 started,
                 backup: backup.map(|point| point.time),
                 refused: gone.then(|| {
@@ -174,14 +180,59 @@ pub fn list(stack: &Stack, machine: &dyn Machine) -> Result<Versions, VersionsEr
             }
         })
         .collect();
-    Ok(Versions {
+    let mut list = Versions {
         format: 1,
         version: current,
+        source: None,
         data,
         blocked: restore_points::unsettled(&history),
         earlier,
         backups,
-    })
+    };
+    if let Some((name, here)) = name.zip(here) {
+        read_sources(machine, name, &here, &mut list);
+    }
+    Ok(list)
+}
+
+fn read_sources(machine: &dyn Machine, name: &str, here: &[Version], list: &mut Versions) {
+    let found: Vec<_> = std::iter::once((&list.version, &mut list.source))
+        .chain(
+            list.earlier
+                .iter_mut()
+                .map(|one| (&one.version, &mut one.source)),
+        )
+        .filter(|(version, _)| here.contains(version))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let tags: Vec<_> = found
+        .iter()
+        .map(|(version, _)| format!("{name}:{version}"))
+        .collect();
+    // Docker prints one JSON value per argument, including when a label is absent.
+    let template = format!(
+        r#"{{{{json (index .Config.Labels "{}")}}}}"#,
+        build_source::LABEL
+    );
+    let mut args = vec!["image", "inspect", "--format", &template];
+    args.extend(tags.iter().map(String::as_str));
+    let Ok(said) = machine.run("docker", &args, QUICK) else {
+        return;
+    };
+    if !said.success || said.stdout.lines().count() != found.len() {
+        return;
+    }
+    for ((_, source), line) in found.into_iter().zip(said.stdout.lines()) {
+        if let Ok(label) = serde_json::from_str::<String>(line) {
+            *source = BuildSource::from_label(&label);
+        }
+    }
+}
+
+fn made_from(source: Option<&BuildSource>) -> String {
+    source.map_or_else(|| "-".to_owned(), BuildSource::text)
 }
 
 impl Versions {
@@ -189,11 +240,12 @@ impl Versions {
     #[must_use]
     pub fn text(&self, color: bool) -> String {
         let mut text = format!("{} is in use.\n", self.version);
+        let _: std::fmt::Result = writeln!(text, "Made from: {}", made_from(self.source.as_ref()));
         if self.earlier.is_empty() {
             text.push_str("No other version ran here yet.\n");
             return text;
         }
-        let rows: Vec<[String; 3]> = self
+        let rows: Vec<[String; 4]> = self
             .earlier
             .iter()
             .map(|one| {
@@ -202,10 +254,16 @@ impl Versions {
                     one.version.to_string(),
                     one.started.map_or_else(unknown, utc),
                     one.backup.map_or_else(unknown, utc),
+                    made_from(one.source.as_ref()),
                 ]
             })
             .collect();
-        let mut shown = vec![vec!["Earlier", "Last started", "Its data, from a backup"]];
+        let mut shown = vec![vec![
+            "Earlier",
+            "Last started",
+            "Its data, from a backup",
+            "Made from",
+        ]];
         shown.extend(
             rows.iter()
                 .map(|row| row.iter().map(String::as_str).collect()),
@@ -349,6 +407,44 @@ mod tests {
         let mut all = vec![("install", 1, 1, "succeeded")];
         all.extend((2..=last).map(|day| ("update", day - 1, day, "succeeded")));
         all
+    }
+
+    #[test]
+    fn the_terminal_shows_what_the_versions_were_made_from() {
+        let commit = serde_json::json!({"commit": "a".repeat(40), "title": "Add a page"});
+        let list = Versions {
+            format: 1,
+            version: moment(3),
+            source: BuildSource::from_label(&commit.to_string()),
+            data: false,
+            blocked: None,
+            earlier: [
+                (2, BuildSource::from_label(r#"{"file":"blog.zip"}"#)),
+                (1, None),
+            ]
+            .into_iter()
+            .map(|(day, source)| Earlier {
+                version: moment(day),
+                source,
+                started: None,
+                backup: None,
+                refused: None,
+            })
+            .collect(),
+            backups: Vec::new(),
+        };
+        let text = list.text(false);
+        assert!(text.contains("Made from: aaaaaaa Add a page\n"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.trim_end().ends_with("blog.zip")),
+            "{text}"
+        );
+        let unknown = text
+            .lines()
+            .find(|line| line.contains("20261201-100000"))
+            .unwrap();
+        assert!(unknown.trim_end().ends_with('-'), "{text}");
     }
 
     fn ran_days(history: &History, current: u8) -> Vec<String> {

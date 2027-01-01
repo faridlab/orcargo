@@ -240,6 +240,16 @@ impl Page {
         let on = json!({ "on": true, "token": null });
         self.of("POST stacks/<id>/webhook", &path, ann, &on);
         self.of("GET stacks/<id>/webhook", &path, ann, &Value::Null);
+        let path = format!("stacks/{}/build", made["number"]);
+        for body in [
+            json!({"file": "notes.zip"}),
+            json!({"upload": "unused", "file": "bad\r.zip"}),
+        ] {
+            let reply = self
+                .world
+                .send("POST", &path, Some(&ann.token), &body.to_string());
+            assert_eq!(reply.status, 400, "{}", reply.body);
+        }
     }
 
     /// The storage for the copies: set, read, sent to and removed.
@@ -291,7 +301,9 @@ fn the_page_of_the_api_shows_what_is_taken_and_answered() {
     assert!(fits(&shown("POST uploads").answers[0], &sent.json()));
     page.seen.insert("POST uploads".to_owned());
     let entries = json!({ "data": "/data", "before": "./migrate", "health": "3000/health" });
-    let code = json!({ "name": "blog", "upload": sent.json()["upload"], "entries": entries });
+    let code = json!({
+        "name": "blog", "upload": sent.json()["upload"], "file": "blog.zip", "entries": entries,
+    });
     let blog = page.of("POST apps/code", "apps/code", &ann, &code);
     let path = format!("stacks/{}/entries", blog["number"]);
     page.of("GET stacks/<id>/entries", &path, &ann, &Value::Null);
@@ -359,4 +371,42 @@ fn the_page_of_the_api_shows_what_is_taken_and_answered() {
         .map(|(method, pattern, ..)| format!("{method} {}", pattern.replace('*', "<id>")))
         .collect();
     assert_eq!(page.seen, all);
+}
+
+/// The pretend panel holds no app that was built, so what is shown is held to what is written out.
+#[test]
+fn the_page_of_the_api_shows_the_versions_as_they_are_written() {
+    use crate::build_source::Source;
+    use crate::versions::{Earlier, Versions};
+    let (commit, file) = (
+        json!({ "commit": "a".repeat(40), "title": "Add a page" }).to_string(),
+        json!({ "file": "blog.zip" }).to_string(),
+    );
+    let gone = "its image is not on this machine any more, so the code has to be built again";
+    let list = Versions {
+        format: 1,
+        version: "20261230-100000".parse().unwrap(),
+        source: Source::from_label(&commit),
+        data: true,
+        blocked: None,
+        earlier: vec![
+            Earlier {
+                version: "20261229-100000".parse().unwrap(),
+                source: Source::from_label(&file),
+                started: Some(1_800_000_000),
+                backup: Some(1_800_003_600),
+                refused: None,
+            },
+            Earlier {
+                version: "20261220-100000".parse().unwrap(),
+                source: None,
+                started: Some(1_799_000_000),
+                backup: None,
+                refused: Some(gone.to_owned()),
+            },
+        ],
+        backups: Vec::new(),
+    };
+    let shown = shown("GET stacks/<id>/versions");
+    assert_eq!(serde_json::to_value(&list).unwrap(), shown.answers[0]);
 }

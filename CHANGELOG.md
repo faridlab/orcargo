@@ -8,10 +8,14 @@ break something, and says so here.
 **New:**
 
 - Build Node.js, Python, Go and static sites [without a Dockerfile](docs/apps.md#apps-without-a-dockerfile). Orcargo uses Railpack and shows what it found. A Dockerfile takes precedence.
-
 - Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](docs/apps.md#settings-that-travel-with-the-code).
   Each version carries its own answers. Where the code gives a health page or a command before a start, it wins over the owner's answer.
   The app's page shows which answers come from the code and which of yours they override.
+- The page shows the stages of a build, with a simpler view while an app builds its first version. If a build or start fails, it shows the
+  reason and a next step. When the app runs and has an address, the page links to it. The empty stack list offers a first step.
+- **Build and start** and **Build and update** now start the version after the build and the machine check. Orcargo asks again only when
+  the app worked before and its last change is unsettled.
+- The page and `orcargo versions` show what each version was made from when known, with the commit and title for Git or the file name for a zip upload.
 
 ## [0.19.0] - 2027-01-01
 

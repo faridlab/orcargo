@@ -1715,6 +1715,25 @@ describe("copies in S3 storage", () => {
 });
 
 describe("a new app", () => {
+  it.each(["owner", "viewer"] as const)("shows an empty stack list for an %s", async (role) => {
+    server["GET stacks"] = [];
+    await signedIn(role);
+    const card = within(
+      (await screen.findByText("No stacks yet")).closest("section") as HTMLElement,
+    );
+    expect(card.getByText("orcargo stacks add <folder>:<environment>")).toBeTruthy();
+    if (role === "owner") {
+      expect(
+        card.getByText("You can create an app here from code, an image or the catalogue."),
+      ).toBeTruthy();
+      fireEvent.click(card.getByRole("button", { name: "New app from code" }));
+      expect(dialog().getByRole("button", { name: "Build and start" })).toBeTruthy();
+    } else {
+      none("New app from code");
+      expect(card.queryByText(/You can create an app/)).toBeNull();
+    }
+  });
+
   it("reads the version from the tag of an image", () => {
     expect(tagOf("")).toEqual({ kind: "none" });
     expect(tagOf("nginx:1.28")).toEqual({ kind: "version", tag: "1.28" });
@@ -1758,6 +1777,227 @@ describe("a new app", () => {
   });
 });
 
+describe("the first build of an app", () => {
+  const version = "20270101-110001";
+  const build = {
+    id: 9,
+    title: `Build ${version}`,
+    started: 100,
+    finished: null,
+    running: true,
+    problem: null,
+    question: null,
+    lines: [],
+    next: 0,
+  };
+  const failed = {
+    ...build,
+    running: false,
+    finished: 120,
+    problem: "The build command exited with code 1.\n\nAn invented program detail.",
+  };
+  const giveBuild = (one: object) => {
+    server["GET stacks/3/job"] = one;
+    server["GET stacks/3/jobs"] = [one];
+  };
+
+  beforeEach(() => {
+    server["GET stacks"] = [{ ...STACK, version, managed: true, from_code: true }];
+    server["GET stacks/3/status"] = {
+      ...REPORT,
+      outcome: "fail",
+      services: [
+        {
+          ...REPORT.services[0],
+          container: "",
+          version: "-",
+          state: "not started",
+          since: "",
+          health: "-",
+          outcome: "fail",
+        },
+      ],
+      findings: [{ label: "application", outcome: "unknown", detail: "the image is missing" }],
+    };
+    server["GET stacks/3/git"] = { git: null };
+    server["GET addresses"] = names([]);
+    giveBuild(build);
+  });
+
+  it("shows quiet progress on the stack and keeps the build output available", async () => {
+    giveBuild({
+      ...build,
+      lines: [`Building version ${version}. Files that go along: 2, 4 kB.`, "#12 building"],
+      next: 2,
+    });
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("Building its first version");
+    expect(
+      screen.getByText(/starts automatically when the build is done, and you can leave/),
+    ).toBeTruthy();
+    expect(screen.queryByText("Fix this")).toBeNull();
+    expect(screen.queryByText("the image is missing")).toBeNull();
+    none("Update…");
+    click("Show progress");
+    expect(await dialog().findByText("#12 building", { exact: false })).toBeTruthy();
+    expect(dialog().getByRole("list", { name: "How far it is" })).toBeTruthy();
+  });
+
+  it("uses the activity already loaded on the list", async () => {
+    const entry = {
+      source: "job",
+      at: 100,
+      stack: 3,
+      job: 9,
+      title: build.title,
+      running: true,
+      finished: null,
+      problem: null,
+    };
+    server["GET activity"] = { entries: [entry], next: null, unread: [] };
+    await signedIn("viewer");
+    const row = within(await screen.findByRole("listitem", { name: "shop dev" }));
+    expect(await row.findByText("Building its first version")).toBeTruthy();
+    expect(row.queryByText("Fix this")).toBeNull();
+    expect(sent("GET stacks/3/jobs")).toHaveLength(0);
+    expect(sent("GET stacks/3/job")).toHaveLength(0);
+  });
+
+  it.each(["zip", "git"] as const)(
+    "offers the existing %s window after a failure",
+    async (from) => {
+      giveBuild(failed);
+      if (from === "git") {
+        server["GET stacks/3/git"] = {
+          git: { address: "https://git.example.org/tea/menu.git", branch: null },
+        };
+        server["GET stacks/3/history"] = {
+          attempts: [
+            {
+              kind: "install",
+              from: version,
+              to: version,
+              started: 110,
+              finished: 120,
+              before: null,
+              ending: "failed",
+              message: failed.problem,
+            },
+          ],
+        };
+      }
+      await signedIn("owner", "#/stacks/3");
+      const callout = within(
+        (await screen.findByText("The first version did not start")).closest(
+          '[role="alert"]',
+        ) as HTMLElement,
+      );
+      expect(callout.getByText("The build command exited with code 1.")).toBeTruthy();
+      expect(callout.queryByText(/invented program detail/)).toBeNull();
+      none("Update…");
+      fireEvent.click(callout.getByRole("button", { name: "See the output" }));
+      expect(await dialog().findByText("It did not work")).toBeTruthy();
+      fireEvent.click(dialog().getByRole("button", { name: "Close" }));
+      fireEvent.click(
+        await callout.findByRole("button", {
+          name: from === "git" ? "Build the newest commit…" : "Send a new zip file…",
+        }),
+      );
+      expect(dialog().getByRole("button", { name: "Build and start" })).toBeTruthy();
+      if (from === "zip") expect(dialog().getByLabelText(/Zip file with the code/)).toBeTruthy();
+    },
+  );
+
+  it("stays calm until the page looked again after the first version began to run", async () => {
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("Building its first version");
+    // The history knows of the start already, and the change still has its last words to say.
+    const began = { kind: "install", from: version, to: version, started: 110, finished: 120 };
+    server["GET stacks/3/history"] = {
+      attempts: [{ ...began, before: null, ending: "succeeded", message: "" }],
+    };
+    const before = sent("GET stacks/3/history").length;
+    click("Refresh");
+    await waitFor(() => expect(sent("GET stacks/3/history").length).toBeGreaterThan(before));
+    await act(async () => {});
+    expect(screen.getByText("Building its first version")).toBeTruthy();
+    expect(screen.queryByText("Fix this")).toBeNull();
+  });
+
+  it("looks again as soon as one answer says that the change ended", async () => {
+    // The list of changes is asked less often, and still says that it runs.
+    server["GET stacks/3/job"] = { ...build, running: false, finished: 120 };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("Services");
+    await waitFor(() => none("Show progress"));
+    expect(screen.queryByText(/A change is running\./)).toBeNull();
+  });
+
+  it("leads to the log of an app that stopped by itself", async () => {
+    giveBuild(failed);
+    const report = server["GET stacks/3/status"] as { services: object[] };
+    server["GET stacks/3/status"] = {
+      ...report,
+      services: report.services.map((one) => ({ ...one, container: "shop-app-1" })),
+    };
+    server["GET stacks/3/logs"] = [
+      { time: "2026-12-25T10:00:00.000000000Z", text: "cannot find the settings file" },
+    ];
+    await signedIn("owner", "#/stacks/3");
+    fireEvent.click(await screen.findByRole("button", { name: "See the log of the app" }));
+    expect(await dialog().findByText(/cannot find the settings file/)).toBeTruthy();
+  });
+
+  it("asks for the activity again on the way to another screen", async () => {
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("Building its first version");
+    const before = sent("GET activity").length;
+    window.location.hash = "#/stacks";
+    await waitFor(() => expect(sent("GET activity").length).toBe(before + 1));
+  });
+
+  it("shows a viewer the first failure without program text or recovery buttons", async () => {
+    giveBuild(failed);
+    await signedIn("viewer", "#/stacks/3");
+    await screen.findByText("The first version did not start");
+    expect(screen.queryByText(/build command exited|invented program detail/)).toBeNull();
+    none("See the output");
+    none("Send a new zip file…");
+    expect(sent("GET stacks/3/job")).toHaveLength(0);
+  });
+
+  it.each(["address", "no address", "operator"] as const)(
+    "shows a finished build with %s",
+    async (kind) => {
+      const lines = [
+        `Version ${version} is built.`,
+        `shop, dev: first start of ${version}.`,
+        `Waiting until ${version} is healthy, at most 2 minutes.`,
+        `NOT verified that ${version} works, only that it runs: set a health check.`,
+        `${version} runs.`,
+      ];
+      giveBuild({ ...build, running: false, finished: 120, lines, next: lines.length });
+      if (kind === "address") server["GET addresses"] = names([address("shop.localhost")]);
+      await signedIn(kind === "operator" ? "operator" : "owner", "#/stacks/3/change/9");
+      await screen.findByRole("dialog", { name: build.title });
+      await dialog().findByText(`${version} runs.`);
+      expect(
+        dialog().getByText("Only running was verified. An owner can set a health page under Code."),
+      ).toBeTruthy();
+      if (kind === "address") {
+        expect(
+          (await dialog().findByRole("link", { name: "Open the app" })).getAttribute("href"),
+        ).toBe("http://shop.localhost");
+      } else if (kind === "no address") {
+        fireEvent.click(await dialog().findByRole("button", { name: "Give it an address" }));
+        expect(location.hash).toBe("#/addresses");
+      } else {
+        expect(dialog().queryByRole("button", { name: "Give it an address" })).toBeNull();
+      }
+    },
+  );
+});
+
 describe("an app from code", () => {
   const choose = (size = 10) => {
     const file = new File(["PK"], "blog.zip", { type: "application/zip" });
@@ -1789,6 +2029,7 @@ describe("an app from code", () => {
     expect(sent("POST apps/code")[1]?.body).toEqual({
       name: "shop",
       upload: "abc",
+      file: "blog.zip",
       entries: { data: null, before: null, health: null },
     });
   });
@@ -1808,6 +2049,10 @@ describe("an app from code", () => {
     submit("Build and update");
     await waitFor(() => expect(location.hash).toBe("#/stacks/3/change/4"));
     expect(sent("POST uploads")).toHaveLength(2);
+    expect(sent("POST stacks/3/build").map((one) => one.body)).toEqual([
+      { upload: "abc", file: "blog.zip" },
+      { upload: "abc", file: "blog.zip" },
+    ]);
   });
 
   it("says before sending that a file is too large", async () => {
@@ -2089,7 +2334,7 @@ describe("an app from code", () => {
       code: null,
     };
     await signedIn("owner", "#/stacks/3");
-    await screen.findByText("What the code of this version says could not be read.");
+    await screen.findByText(/What the code says is not known/);
     expect(screen.getByText("./prepare")).toBeTruthy();
     expect(screen.getByText("8000/ready")).toBeTruthy();
     expect(screen.queryByText("From the code")).toBeNull();
@@ -2720,13 +2965,30 @@ describe("going back to an earlier version", () => {
   const VERSIONS = {
     format: 1,
     version: "20261230-100000",
+    source: { file: "menu.zip" },
     data: true,
     blocked: null,
     earlier: [
-      { version: "20261229-100000", started: 1_798_000_000, backup: 1_798_100_000, refused: null },
-      { version: "20261228-100000", started: null, backup: null, refused: null },
+      {
+        version: "20261229-100000",
+        source: {
+          commit: "a1b2c3d000000000000000000000000000000000",
+          title: "Fix the sign-in page",
+        },
+        started: 1_798_000_000,
+        backup: 1_798_100_000,
+        refused: null,
+      },
+      {
+        version: "20261228-100000",
+        source: { file: "first-menu.zip" },
+        started: null,
+        backup: null,
+        refused: null,
+      },
       {
         version: "20261227-100000",
+        source: null,
         started: 1_797_000_000,
         backup: null,
         refused: "its image is not on this machine any more",
@@ -2745,6 +3007,19 @@ describe("going back to an earlier version", () => {
     server["GET stacks"] = [APP];
     server["GET stacks/3/versions"] = VERSIONS;
     server["POST stacks/3/act"] = { id: 9 };
+  });
+
+  it("shows the source of current and earlier versions and of the chosen version", async () => {
+    await signedIn("operator", "#/stacks/3");
+    expect(await screen.findByText(/Version 20261230-100000 is in use/)).toBeTruthy();
+    expect(screen.getByText("Made from menu.zip")).toBeTruthy();
+    expect(screen.getByText("Made from first-menu.zip")).toBeTruthy();
+    const commit = screen.getByText("a1b2c3d", { selector: "code" });
+    expect(commit.parentElement?.textContent).toBe("Made from a1b2c3d Fix the sign-in page");
+    await open("20261229-100000");
+    expect(dialog().getByText("a1b2c3d", { selector: "code" }).parentElement?.textContent).toBe(
+      "Made from a1b2c3d Fix the sign-in page",
+    );
   });
 
   it("chooses nothing about the data by itself, and keeps it when the person says so", async () => {

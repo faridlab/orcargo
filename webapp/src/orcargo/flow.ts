@@ -27,27 +27,118 @@ export interface Followed {
   asks: boolean;
 }
 
-const STARTS = /: (?:from \S+ to|back from \S+ to) (\S+)\.$/;
+const STARTS = /: (?:from \S+ to|back from \S+ to) \S+\.$/;
+const BUILD_STARTS = /^[^#>\s].*, .+: (first start of|from \S+ to) (\S+)\.$/;
 const STEP = /^> (.+)$/;
 const HEALTH = /^Waiting until (\S+) is healthy, at most (.+)\.$/;
 const BACK = /^(?:The database was not changed|It goes back by itself)\. Starting (\S+) again\.$/;
 const RUNS = /^(\S+) runs\.$/;
 
 /**
- * The stages of an update or of going back, read from what the change printed: only what Orcargo itself says
+ * The stages of a build, update or going back, read from what the change printed: only what Orcargo itself says
  * (the check passed, a step began, it waits for health, the version runs). Another change, such as a restart,
  * has no stages. `missing` is how many lines before the first one are not here; then what cannot be told is
  * `unknown`.
  */
 export function stagesOf(job: Followed, lines: string[], missing: number): Stage[] | null {
   if (job.title === "Back up") return backupStages(job, lines, missing);
+  const version = buildVersion(job.title);
+  if (version) return buildStages(job, version, lines, missing);
+  if (!job.title.startsWith("Update to ") && !job.title.startsWith("Go back")) return null;
+  return startStages(
+    job,
+    lines.flatMap((line) => line.split("\n")),
+    missing,
+  );
+}
+
+/** The version a build job was asked to make. */
+export const buildVersion = (title: string) => /^Build (\S+)$/.exec(title)?.[1];
+
+const FETCHING = /^Fetching (.+)\.$/;
+const COMMIT = /^Commit (?:[\da-f]{40}|[\da-f]{64})$/i;
+const COPIED = /^Building version (\S+)\. Files that go along: ([\d,]+), .+\.$/;
+const MEMORY = /^It gets at most .+ of memory and 30 minutes\.$/;
+const FOUND = /^No Dockerfile: Orcargo builds this with Railpack \S+\. Found: (.+)\.$/;
+const START_OR_UPDATE = "Start or update";
+const WAIT_FOR_HEALTH = "Wait until healthy";
+const NEW_VERSION_RUNS = "New version runs";
+
+function buildStart(line: string, version: string) {
+  const heading = BUILD_STARTS.exec(line);
+  if (heading?.[2] !== version) return undefined;
+  return heading[1] === "first start of" ? "Start" : "Update";
+}
+
+function buildStages(job: Followed, version: string, lines: string[], missing: number): Stage[] {
+  const all = lines.flatMap((line) => line.split("\n").map((part) => part.trimEnd()));
+  const built = all.indexOf(`Version ${version} is built.`);
+  let source: string | undefined;
+  let found: string | undefined;
+  let getting = false;
+  let building = false;
+  for (const line of all.slice(0, built < 0 ? undefined : built)) {
+    const fetching = FETCHING.exec(line);
+    const copied = COPIED.exec(line);
+    const railpack = FOUND.exec(line);
+    if (fetching || COMMIT.test(line)) getting = true;
+    if (fetching && !building) source = fetching[1];
+    if (copied?.[1] === version) {
+      source ??= `${copied[2]} ${copied[2] === "1" ? "file" : "files"}`;
+      building = true;
+    }
+    if (MEMORY.test(line) || railpack) building = true;
+    if (railpack) found = railpack[1];
+  }
+
+  // If a truncated answer contains a line from before the image was built,
+  // the boundary would be visible too. A command or a bare "runs" never gives that boundary.
+  const after =
+    built >= 0
+      ? built + 1
+      : missing > 0 && !getting && !building
+        ? all.findIndex(
+            (line) => buildStart(line, version) !== undefined || HEALTH.exec(line)?.[1] === version,
+          )
+        : -1;
+  const starts = [START_OR_UPDATE, WAIT_FOR_HEALTH, NEW_VERSION_RUNS];
+  if (after >= 0) {
+    return [
+      { name: "Get the code", state: "done", note: source },
+      { name: "Build", state: "done", note: found },
+      ...startStages(job, all.slice(after), missing, version),
+    ];
+  }
+
+  const active = job.running ? "current" : job.problem !== null ? "failed" : "unknown";
+  const beforeBuild = !building && (missing === 0 || getting);
+  const later = active === "unknown" || (!building && !beforeBuild) ? "unknown" : "waiting";
+  return [
+    {
+      name: "Get the code",
+      state: building ? "done" : beforeBuild ? active : "unknown",
+      note: source,
+    },
+    { name: "Build", state: building ? active : later, note: found },
+    ...starts.map((name): Stage => ({ name, state: later })),
+  ];
+}
+
+function startStages(
+  job: Followed,
+  lines: string[],
+  missing: number,
+  builtVersion?: string,
+): Stage[] {
+  const starting = builtVersion
+    ? (lines.map((line) => buildStart(line, builtVersion)).find(Boolean) ?? START_OR_UPDATE)
+    : "Steps";
   const update = job.title.startsWith("Update to ");
-  if (!update && !job.title.startsWith("Go back")) return null;
   const names = [
     ...(update ? ["Check"] : []),
-    "Steps",
-    "Wait until healthy",
-    update ? "New version runs" : "Old version runs",
+    starting,
+    WAIT_FOR_HEALTH,
+    update || builtVersion ? NEW_VERSION_RUNS : "Old version runs",
   ];
   const steps = update ? 1 : 0;
   // The stage that is under way; past the last one when all are done.
@@ -64,34 +155,44 @@ export function stagesOf(job: Followed, lines: string[], missing: number): Stage
     seen = true;
     at = Math.max(at, stage);
   };
-  for (const line of lines.join("\n").split("\n")) {
+  for (const line of lines) {
     const text = line.trimEnd();
     const step = STEP.exec(text);
     const again = BACK.exec(text);
+    const starts = builtVersion ? buildStart(text, builtVersion) : STARTS.test(text);
+    const health = HEALTH.exec(text);
+    const runs = RUNS.exec(text)?.[1];
     if (again) {
       back = { from: at, version: again[1] ?? "", step: command };
     } else if (back) {
       // What follows belongs to the old version: it is one stage of its own.
-    } else if (STARTS.test(text)) {
+    } else if (starts) {
       reach(steps);
     } else if (step) {
       reach(steps);
       count += 1;
       command = step[1] ?? "";
-    } else if (HEALTH.test(text)) {
-      limit = HEALTH.exec(text)?.[2] ?? "";
+    } else if (health && (!builtVersion || health[1] === builtVersion)) {
+      limit = health[2] ?? "";
       reach(steps + 1);
-    } else if (RUNS.test(text) && at === steps + 1) {
-      version = RUNS.exec(text)?.[1] ?? "";
+    } else if (runs && (!builtVersion || runs === builtVersion) && at === steps + 1) {
+      version = runs;
       reach(names.length);
     }
   }
   const failed = back ? back.from : !job.running && job.problem !== null ? at : -1;
   // With lines left out, a change that is nowhere to be found may be anywhere.
-  const lost = missing > 0 && !seen && (job.running || job.problem !== null);
+  const lost = !builtVersion && missing > 0 && !seen && (job.running || job.problem !== null);
   const numbered = missing === 0 && count > 0;
   // What the stack's own steps do is said in plain words; the command itself is the detail.
-  const whose = update ? "the update steps of this stack" : "the steps of this stack that go back";
+  const whose =
+    starting === "Start"
+      ? "the first start"
+      : starting === "Update" || update
+        ? "the update steps of this stack"
+        : builtVersion
+          ? "the steps of this change"
+          : "the steps of this stack that go back";
   const stepOf = (running: boolean): Pick<Stage, "note" | "detail"> => {
     const shown = back ? back.step : command;
     if (!shown) return running && !job.asks ? { note: "Starting" } : {};
