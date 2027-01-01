@@ -5,10 +5,24 @@ break something, and says so here.
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-01
+
+It is easier to begin with your own code: Node.js, Python, Go and static sites need no `Dockerfile`, and the page leads you from the first build
+to an app with an address.
+
+**Before you upgrade:**
+
+- On the page, **Build and start** and **Build and update** no longer ask a second time after the build. The version before still starts again
+  by itself when the new one fails.
+- No field of `--json` or the API went away, and the database did not change. Nothing has to be done for the apps you have.
+- Going back to 0.19.0: your apps and their data stay, and the versions built with 0.20.0 still start. 0.19.0 does not read `orcargo.app.yaml`, so **a
+  command before a start that stands only there, such as a migration, does not run**, and its health page is not asked. Before you go back, give
+  both on the app's page with **Make new versions safe…**, or with `orcargo build --before` and `--health`. 0.19.0 cannot build code without a `Dockerfile`.
+
 **New:**
 
-- Build Node.js, Python, Go and static sites [without a Dockerfile](docs/apps.md#apps-without-a-dockerfile). Orcargo uses Railpack and shows what it found. A Dockerfile takes precedence.
-- Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](docs/apps.md#settings-that-travel-with-the-code).
+- Build Node.js, Python, Go and static sites [without a Dockerfile](https://github.com/faridlab/orcargo/blob/v0.20.0/docs/apps.md#apps-without-a-dockerfile). Orcargo uses Railpack and shows what it found. A Dockerfile takes precedence.
+- Keep the build, start and health settings of an app with its code in [`orcargo.app.yaml`](https://github.com/faridlab/orcargo/blob/v0.20.0/docs/apps.md#settings-that-travel-with-the-code).
   Each version carries its own answers. Where the code gives a health page or a command before a start, it wins over the owner's answer.
   The app's page shows which answers come from the code and which of yours they override.
 - The page shows the stages of a build, with a simpler view while an app builds its first version. If a build or start fails, it shows the
@@ -16,6 +30,14 @@ break something, and says so here.
 - **Build and start** and **Build and update** now start the version after the build and the machine check. Orcargo asks again only when
   the app worked before and its last change is unsettled.
 - The page and `orcargo versions` show what each version was made from when known, with the commit and title for Git or the file name for a zip upload.
+
+**Fixed:**
+
+- The page of an app could call a change running for up to 30 seconds after it ended.
+
+**Not in it yet:** versions built before 0.20.0 do not say what they were made from. An app without a `Dockerfile` needs internet access while it is
+built, and runs as root in its container. When the network stops answering in the middle of such a build, it can take until the limit of 30 minutes
+before the build gives up. Submodules and files in Git LFS are not fetched.
 
 ## [0.19.0] - 2027-01-01
 
