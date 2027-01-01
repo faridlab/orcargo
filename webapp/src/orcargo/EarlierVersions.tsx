@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
-import { api, type EarlierVersion, type Order, type Stack } from "./api";
+import { api, type EarlierVersion, type Order, type Stack, type VersionSource } from "./api";
 import s from "./page.module.css";
 import { ActWindow } from "./panel/ActWindow";
 import { Field } from "./panel/fields";
@@ -54,17 +54,22 @@ export function EarlierVersions({
   return (
     <Card title="Earlier versions">
       <div className={s.form}>
+        {list.source ? (
+          <p className={s.quiet}>
+            Version {list.version} is in use. <Source one={list.source} />
+          </p>
+        ) : null}
         {list.earlier.length === 0 ? (
           <p className={s.quiet}>
             No other version ran here yet. After an update, the last five stay here to go back to.
           </p>
         ) : (
           <p className={s.quiet}>
-            The app can go back to one of these, without a new build. Version {list.version} is in
-            use.
+            The app can go back to one of these without a new build.
+            {list.source ? null : ` Version ${list.version} is in use.`}
           </p>
         )}
-        {list.blocked && !running ? (
+        {list.blocked && list.earlier.length > 0 && !running ? (
           <Callout tone="warn" title="Nobody can go back now" role="status">
             <Sentence>{list.blocked}</Sentence>
           </Callout>
@@ -75,6 +80,7 @@ export function EarlierVersions({
               <li key={one.version}>
                 <div>
                   <strong>{one.version}</strong>
+                  {one.source ? <Source one={one.source} /> : null}
                   {one.started === null ? null : (
                     <span className={s.quiet}>
                       Last started <When at={one.started} />
@@ -134,6 +140,22 @@ export function EarlierVersions({
   );
 }
 
+function Source({ one }: { one: VersionSource }) {
+  return (
+    <span className={s.quiet}>
+      Made from{" "}
+      {"commit" in one ? (
+        <>
+          <code>{one.commit.slice(0, 7)}</code>
+          {one.title ? ` ${one.title}` : null}
+        </>
+      ) : (
+        one.file
+      )}
+    </span>
+  );
+}
+
 function GoBack({
   stack,
   now,
@@ -186,6 +208,11 @@ function GoBack({
         The app stops for a moment, and {to.version} starts in the place of {now}. Nothing is built
         again.
       </p>
+      {to.source ? (
+        <p className={s.quiet}>
+          <Source one={to.source} />
+        </p>
+      ) : null}
       {data ? (
         <fieldset className={s.choices}>
           <legend>Later versions may have changed the data. What should happen to it?</legend>

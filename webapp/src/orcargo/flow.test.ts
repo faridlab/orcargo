@@ -226,3 +226,140 @@ describe("how far a change of version came", () => {
     expect(ended()).toMatchObject({ state: "done", word: "Worked" });
   });
 });
+
+const BUILD = { ...running, title: "Build 20270101-110001" };
+const RELEASE = "20270101-110001";
+const FETCH = [
+  "Fetching https://git.example.org/tea/menu.git, branch main.",
+  "Commit a1b2c3d000000000000000000000000000000000",
+];
+const COPY = `Building version ${RELEASE}. Files that go along: 42, 81 kB.`;
+const RAILPACK = "No Dockerfile: Orcargo builds this with Railpack 0.46.2. Found: Node.js 26.15.1.";
+const IMAGE = `Version ${RELEASE} is built.`;
+const CHECK = ["  ok    docker  Docker answers", "Everything is good."];
+const FIRST = `menu, default: first start of ${RELEASE}.`;
+const NEXT = `menu, default: from 20261230-090000 to ${RELEASE}.`;
+const WAIT = `Waiting until ${RELEASE} is healthy, at most 2 minutes.`;
+const RUNS = `${RELEASE} runs.`;
+
+describe("the stages of a build", () => {
+  it("names the Git source and the language found", () => {
+    expect(stagesOf(BUILD, FETCH, 0)?.[0]).toMatchObject({
+      name: "Get the code",
+      state: "current",
+      note: "https://git.example.org/tea/menu.git, branch main",
+    });
+    expect(stagesOf(BUILD, [...FETCH, COPY, RAILPACK], 0)?.slice(0, 2)).toMatchObject([
+      { state: "done", note: "https://git.example.org/tea/menu.git, branch main" },
+      { name: "Build", state: "current", note: "Node.js 26.15.1" },
+    ]);
+  });
+
+  it("ignores BuildKit output and commands before the image is built", () => {
+    const lines = [
+      COPY,
+      RAILPACK,
+      "#12 [build 2/3] RUN npm run build",
+      `#12 0.230 ${IMAGE}`,
+      `#12 0.231 ${FIRST}`,
+      "> docker compose up -d",
+      WAIT,
+      RUNS,
+    ];
+    expect(states(stagesOf(BUILD, lines, 0))).toEqual([
+      "done",
+      "current",
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    expect(states(stagesOf(BUILD, lines, 830))).toEqual([
+      "done",
+      "current",
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    expect(states(stagesOf(BUILD, lines.slice(2, 6), 830))).toEqual([
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
+  });
+
+  it("follows the first start of a zip build", () => {
+    const lines = [COPY, IMAGE, ...CHECK, FIRST, "> docker compose up -d", WAIT, RUNS];
+    const stages = stagesOf({ ...BUILD, running: false }, lines, 0);
+    expect(stages).toMatchObject([
+      { name: "Get the code", state: "done", note: "42 files" },
+      { name: "Build", state: "done" },
+      { name: "Start", state: "done" },
+      { name: "Wait until healthy", state: "done" },
+      { name: "New version runs", state: "done", note: `${RELEASE} runs` },
+    ]);
+  });
+
+  it("uses later Orcargo lines when the beginning is missing", () => {
+    const memory = "It gets at most 4 GiB of memory and 30 minutes.";
+    expect(states(stagesOf(BUILD, [memory, "#12 building"], 830))).toEqual([
+      "done",
+      "current",
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    expect(stagesOf(BUILD, [NEXT, "> docker compose up -d", WAIT], 830)).toMatchObject([
+      { state: "done" },
+      { state: "done" },
+      { name: "Update", state: "done" },
+      { state: "current", note: "At most 2 minutes" },
+      { state: "waiting" },
+    ]);
+    expect(states(stagesOf({ ...BUILD, running: false }, [WAIT, RUNS], 830))).toEqual([
+      "done",
+      "done",
+      "done",
+      "done",
+      "done",
+    ]);
+  });
+
+  it("marks the failed build or first start at the stage it reached", () => {
+    const failed = { ...BUILD, running: false, problem: "The command exited with code 1." };
+    expect(states(stagesOf(failed, [COPY, "#12 ERROR: process did not complete"], 0))).toEqual([
+      "done",
+      "failed",
+      "waiting",
+      "waiting",
+      "waiting",
+    ]);
+    const start = stagesOf(failed, [COPY, IMAGE, ...CHECK, FIRST, "> docker compose up -d"], 0);
+    expect(start?.[2]).toMatchObject({ name: "Start", state: "failed" });
+    expect(states(start)).toEqual(["done", "done", "failed", "waiting", "waiting"]);
+  });
+
+  it("shows the old version starting again after a failed update", () => {
+    const failed = {
+      ...BUILD,
+      running: false,
+      problem: "It did not answer.\n\nIt goes back by itself. Version 20261230-090000 runs again.",
+    };
+    const lines = [
+      COPY,
+      IMAGE,
+      ...CHECK,
+      NEXT,
+      "> docker compose up -d",
+      WAIT,
+      "It goes back by itself. Starting 20261230-090000 again.",
+      "> docker compose up -d",
+      "Waiting until 20261230-090000 is healthy, at most 2 minutes.",
+      "20261230-090000 runs.",
+    ];
+    const stages = stagesOf(failed, lines, 0);
+    expect(states(stages)).toEqual(["done", "done", "done", "failed", "waiting", "done"]);
+    expect(stages?.at(-1)?.name).toBe("20261230-090000 starts again");
+  });
+});

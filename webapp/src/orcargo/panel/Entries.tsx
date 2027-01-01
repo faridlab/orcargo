@@ -193,7 +193,10 @@ export function SaidOfItself({
         />
       </dl>
       {now.code === null ? (
-        <p className={s.quiet}>What the code of this version says could not be read.</p>
+        <p className={s.quiet}>
+          What the code says is not known: it is read from the built version, which is not here or
+          cannot be read.
+        </p>
       ) : null}
       <div className={s.actions}>
         <Button onClick={onChange}>{now.data ? "Change these…" : "Make new versions safe…"}</Button>

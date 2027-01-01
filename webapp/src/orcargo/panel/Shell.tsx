@@ -76,6 +76,15 @@ export function Shell({
   const watched = useLook(() => send<Watch[]>("problems", "GET"), LIST_EVERY);
   // The newest of what was done: the menu says whether a change runs, and the screen of activity shows it.
   const news = useLook(() => send<ActivityPage>("activity", "GET"), LIST_EVERY);
+  // A change begins or ends where its window opens and closes, and the other screens say so at once.
+  const address = `${route.screen}/${"number" in route ? route.number : ""}/${"change" in route ? route.change : ""}`;
+  const was = useRef(address);
+  const newsAgain = news.again;
+  useEffect(() => {
+    if (was.current === address) return;
+    was.current = address;
+    newsAgain();
+  }, [address, newsAgain]);
   const observations = useObservations();
   const [tally, setTally] = useState<Tallied | null>(null);
   // While a change waits to be applied, its end is soon.
@@ -184,11 +193,13 @@ export function Shell({
   } else if (route.screen === "stack") {
     screen = (
       <StackPage
+        key={route.number}
         me={me}
         route={route}
         stacks={stacks}
         addresses={current}
         onTakenOff={onTakenOff}
+        onChange={newsAgain}
       />
     );
   } else if (route.screen === "environment") {
@@ -226,6 +237,7 @@ export function Shell({
         me={me}
         stacks={stacks}
         problems={problems.seen?.value}
+        activity={news.problem ? undefined : news.seen?.value.entries}
         addresses={current}
         workspace={workspace}
         observations={observations}

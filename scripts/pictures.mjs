@@ -236,11 +236,12 @@ reports[6] = {
   services: [service("site", "app", site.version, { since: "Up 3 hours (healthy)" })],
   findings: [disk, finding("new commits", "each new commit goes live by itself")],
 };
-const earlier = (version, started, backup, refused = null) => ({ version, started: now - started, backup: now - backup, refused });
+const earlier = (version, started, backup, source = null) => ({ version, started: now - started, backup: now - backup, refused: null, source });
 Object.assign(answers, {
   "GET stacks/6/versions": {
     format: 1, version: site.version, data: true, blocked: null,
-    earlier: [earlier("20261229-164210", 22 * HOUR, 3.4 * HOUR), earlier("20261228-090500", 2.2 * DAY, 22 * HOUR), earlier("20261227-143012", 3 * DAY, 2.2 * DAY)],
+    source: { commit: hex("site current", 40), title: "Add the help page" },
+    earlier: [earlier("20261229-164210", 22 * HOUR, 3.4 * HOUR, { commit: hex("site earlier", 40), title: "Fix the sign-in page" }), earlier("20261228-090500", 2.2 * DAY, 22 * HOUR, { file: "site.zip" }), earlier("20261227-143012", 3 * DAY, 2.2 * DAY)],
   },
   "GET stacks/6/restore-points": points(site.version, [3.4 * HOUR, 12e6, "20261229-164210"]),
   "GET stacks/6/backups": { archives: 3, bytes: 0.04 * GB, unfinished: 0, unfinished_bytes: 0, keep: null, least: 2, most: 1000, times: [], next: null },

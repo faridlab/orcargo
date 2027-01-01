@@ -31,7 +31,9 @@ export function useZip() {
   const [sending, setSending] = useState(false);
   const sent = useRef<{ file: File; upload: string } | null>(null);
   /** Sends the file when it was not sent yet, and then does what is done with it. */
-  const use = async <T,>(what: (upload: string) => Promise<T>): Promise<T> => {
+  const use = async <T,>(
+    what: (source: { upload: string; file: string }) => Promise<T>,
+  ): Promise<T> => {
     if (!file) throw new Error("no file was chosen");
     if (sent.current?.file !== file) {
       setSending(true);
@@ -43,7 +45,7 @@ export function useZip() {
       }
     }
     try {
-      return await what(sent.current.upload);
+      return await what({ upload: sent.current.upload, file: file.name });
     } catch (error) {
       // It is not there any more, so the next try sends it again.
       if (error instanceof Refused && error.status === 410) sent.current = null;
@@ -95,26 +97,29 @@ export async function listed(number: number, pause = 1_000): Promise<void> {
   }
 }
 
-/** Where the code of an app comes from, and new versions of it. */
-export function Code({
-  stack,
+/** The Code card and the actions that can also be opened from a failed first build. */
+export function useCode({
+  number,
+  enabled,
   changes,
   change,
 }: {
-  stack: Stack;
+  number: number;
+  enabled: boolean;
   /** Rises when a change that this page followed ended. */
   changes: number;
   /** The change that is shown now. One that ended at once is seen only by its window being closed. */
   change?: number;
 }) {
   const [open, setOpen] = useState<
-    "zip" | "git" | "build" | "follow" | "entries" | "finish" | null
+    "zip" | "git" | "build" | "firstZip" | "firstGit" | "follow" | "entries" | "finish" | null
   >(null);
-  const said = useLook(() => askEntries(stack.number), null);
+  const said = useLook(() => askEntries(number), null, !enabled);
   const entries = said.problem ? undefined : said.seen?.value;
   const look = useLook(
-    () => send<{ git: GitNow | null }>(`stacks/${stack.number}/git`, "GET"),
+    () => send<{ git: GitNow | null }>(`stacks/${number}/git`, "GET"),
     null,
+    !enabled,
   );
   const again = () => {
     said.again();
@@ -127,9 +132,19 @@ export function Code({
   useEffect(() => {
     if (now === known.current) return;
     known.current = now;
-    reads.current();
-  }, [now]);
+    if (enabled) reads.current();
+  }, [now, enabled]);
   const git = look.seen?.value.git;
+  return { open, setOpen, said, entries, look, git };
+}
+
+export function Code({
+  stack,
+  code: { open, setOpen, said, entries, look, git },
+}: {
+  stack: Stack;
+  code: ReturnType<typeof useCode>;
+}) {
   const close = () => setOpen(null);
   const begun = (id: number) => go(`stacks/${stack.number}/change/${id}`);
   return (
@@ -189,10 +204,15 @@ export function Code({
           onFinish={() => setOpen("finish")}
         />
       </div>
-      {open === "zip" ? (
-        <NewVersionWindow stack={stack} entries={entries} onClose={close} />
-      ) : open === "build" ? (
-        <BuildWindow stack={stack} entries={entries} onClose={close} />
+      {open === "zip" || open === "firstZip" ? (
+        <NewVersionWindow
+          stack={stack}
+          entries={entries}
+          first={open === "firstZip"}
+          onClose={close}
+        />
+      ) : open === "build" || open === "firstGit" ? (
+        <BuildWindow stack={stack} entries={entries} first={open === "firstGit"} onClose={close} />
       ) : open === "follow" && git ? (
         <FollowWindow stack={stack} git={git} onClose={close} onSet={look.again} />
       ) : open === "entries" ? (
@@ -215,6 +235,7 @@ export function Code({
 interface NewVersion {
   stack: Stack;
   entries?: Entries;
+  first?: boolean;
   onClose: () => void;
 }
 
@@ -222,11 +243,11 @@ interface NewVersion {
 export const buildFromGit = async (number: number) =>
   (await send<{ id: number }>(`stacks/${number}/build`, "POST", {})).id;
 
-function BuildWindow({ stack, entries, onClose }: NewVersion) {
+function BuildWindow({ stack, entries, first, onClose }: NewVersion) {
   return (
     <ActWindow
       title={`Build the newest commit of ${stack.name}?`}
-      yes="Build and update"
+      yes={first ? "Build and start" : "Build and update"}
       onClose={onClose}
       work={async () => {
         const id = await buildFromGit(stack.number);
@@ -234,7 +255,11 @@ function BuildWindow({ stack, entries, onClose }: NewVersion) {
         go(`stacks/${stack.number}/change/${id}`);
       }}
     >
-      <UntilItIsBuilt entries={entries} />
+      {first ? (
+        <p className={s.quiet}>The app starts automatically when the build is done.</p>
+      ) : (
+        <UntilItIsBuilt entries={entries} />
+      )}
     </ActWindow>
   );
 }
@@ -272,23 +297,27 @@ function GitWindow({
   );
 }
 
-function NewVersionWindow({ stack, entries, onClose }: NewVersion) {
+function NewVersionWindow({ stack, entries, first, onClose }: NewVersion) {
   const zip = useZip();
   return (
     <ActWindow
       title={`New version of ${stack.name}`}
-      yes="Build and update"
+      yes={first ? "Build and start" : "Build and update"}
       onClose={onClose}
       work={async () => {
-        const { id } = await zip.use((upload) =>
-          send<{ id: number }>(`stacks/${stack.number}/build`, "POST", { upload }),
+        const { id } = await zip.use((source) =>
+          send<{ id: number }>(`stacks/${stack.number}/build`, "POST", source),
         );
         onClose();
         go(`stacks/${stack.number}/change/${id}`);
       }}
     >
       <ZipField zip={zip} first />
-      <UntilItIsBuilt entries={entries} />
+      {first ? (
+        <p className={s.quiet}>The app starts automatically when the build is done.</p>
+      ) : (
+        <UntilItIsBuilt entries={entries} />
+      )}
     </ActWindow>
   );
 }
