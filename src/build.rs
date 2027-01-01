@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::apps::{self, Name};
 use crate::asker::Asker;
+use crate::build_source::{self, Source as BuildSource, ZipName};
 use crate::code_app::{Entries, NAME};
 use crate::code_file::{self, CodeFile, Start};
 use crate::config::Stack;
@@ -62,7 +63,7 @@ trap 'kill "$clock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM HUP
 "#;
 
-const BUILD: &str = r#"set -- --label "$ORCARGO_BUILD_LABEL"
+const BUILD: &str = r#"set -- --label "$ORCARGO_BUILD_LABEL" --label "$ORCARGO_SOURCE_LABEL"
 if [ -n "$ORCARGO_BUILD_FILE" ]; then set -- "$@" --file "$ORCARGO_BUILD_FILE"; fi
 if [ -n "$ORCARGO_BUILD_TARGET" ]; then set -- "$@" --target "$ORCARGO_BUILD_TARGET"; fi
 docker buildx build --builder "$ORCARGO_BUILDER" --load --provenance=false --progress=plain --tag "$ORCARGO_BUILD_IMAGE" "$@" "$ORCARGO_BUILD_SOURCE""#;
@@ -274,7 +275,7 @@ pub enum Code<'a> {
     /// A folder of this machine.
     Folder(&'a Path),
     /// The file at [`zip_file`], which is removed.
-    Zip,
+    Zip(Option<&'a ZipName>),
     /// The newest commit there.
     Git(&'a git::Source),
 }
@@ -287,25 +288,27 @@ impl Code<'_> {
         version: &Version,
         to: &Path,
         person: &mut dyn Person,
-    ) -> Result<(source::Taken, Option<CodeFile>), BuildError> {
-        match self {
-            Self::Folder(from) => Ok(source::copy_with_settings(from, to, Above::InRepository)?),
+    ) -> Result<(source::Taken, Option<CodeFile>, Option<BuildSource>), BuildError> {
+        let origin = match self {
+            Self::Folder(from) => {
+                let (taken, settings) = source::copy_with_settings(from, to, Above::InRepository)?;
+                return Ok((taken, settings, None));
+            }
             Self::Git(from) => {
                 let zip = zip_file(stack, version);
                 let fetched = from.fetch(stack, machine, &zip, &mut |line| person.show(line));
                 if fetched.is_err() && person.stopped() {
                     return Err(BuildError::Stopped);
                 }
-                fetched?;
-                Self::Zip.copy(stack, machine, version, to, person)
+                fetched?
             }
-            Self::Zip => {
-                let zip = Sent(zip_file(stack, version));
-                let apart = Work::new(history::folder(stack).join(format!("{WORK}{version}-zip")))?;
-                let code = unzip::open(&zip.0, &apart.0)?;
-                Ok(source::copy_with_settings(&code, to, Above::Never)?)
-            }
-        }
+            Self::Zip(file) => file.cloned().map(|file| BuildSource::Zip { file }),
+        };
+        let zip = Sent(zip_file(stack, version));
+        let apart = Work::new(history::folder(stack).join(format!("{WORK}{version}-zip")))?;
+        let code = unzip::open(&zip.0, &apart.0)?;
+        let (taken, settings) = source::copy_with_settings(&code, to, Above::Never)?;
+        Ok((taken, settings, origin))
     }
 }
 
@@ -469,7 +472,7 @@ pub fn run(
 ) -> Result<(), BuildError> {
     let not_code = || BuildError::NotCode(stack.name.clone());
     // It goes away however this ends.
-    let _sent = matches!(code, Code::Zip | Code::Git(_)).then(|| Sent(zip_file(stack, version)));
+    let _sent = matches!(code, Code::Zip(_) | Code::Git(_)).then(|| Sent(zip_file(stack, version)));
     let env = stack
         .settings
         .env_file
@@ -486,7 +489,7 @@ pub fn run(
     let folder = history::folder(stack);
     let work = Work::new(folder.join(format!("{WORK}{version}")))?;
     person.changes();
-    let (taken, settings) = code.copy(stack, machine, version, &work.0, person)?;
+    let (taken, settings, origin) = code.copy(stack, machine, version, &work.0, person)?;
     person.show(&format!(
         "Building version {version}. Files that go along: {}, {}.",
         taken.files,
@@ -506,7 +509,8 @@ pub fn run(
     let memory = memory(machine, wanted)?;
     prepare(machine, memory)?;
     let settings = settings.unwrap_or_default();
-    build_image(machine, &work.0, &image, memory, &settings, person)?;
+    let origin = BuildSource::label(origin.as_ref());
+    build_image(machine, &work.0, &image, memory, &settings, &origin, person)?;
     // Files that somebody changed by hand are theirs to get right.
     let data = update::entries(stack, machine)
         .ok()
@@ -521,10 +525,19 @@ fn build_image(
     image: &str,
     memory: Bytes,
     settings: &CodeFile,
+    origin: &str,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
     if settings.dockerfile.is_none() && !source.join(source::DOCKERFILE).is_file() {
-        return build_railpack(machine, source, image, memory, &settings.runtime, person);
+        return build_railpack(
+            machine,
+            source,
+            image,
+            memory,
+            &settings.runtime,
+            origin,
+            person,
+        );
     }
     // A concurrent update must never be able to start the image with its original command.
     let staging = settings
@@ -540,6 +553,7 @@ fn build_image(
         staging.as_deref().unwrap_or(image),
         memory,
         settings,
+        origin,
         person,
     );
     drop(builder);
@@ -567,6 +581,7 @@ fn build_railpack(
     image: &str,
     memory: Bytes,
     runtime: &code_file::Runtime,
+    origin: &str,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
     let builder = StopBuilder(machine);
@@ -607,7 +622,7 @@ fn build_railpack(
     built_staging(machine, &staging, built, person)?;
     publish_staged(machine, &staging, image, person, || {
         let start = plan.start_override(runtime);
-        commit_railpack(machine, &staging, runtime, start.as_deref())
+        commit_railpack(machine, &staging, runtime, start.as_deref(), origin)
     })
 }
 
@@ -648,10 +663,12 @@ fn commit_railpack(
     image: &str,
     runtime: &code_file::Runtime,
     start: Option<&str>,
+    origin: &str,
 ) -> Result<(), BuildError> {
     let json = serde_json::json!(runtime).to_string();
     let label = format!("{}={json}", code_file::LABEL);
-    let mut options = vec!["--label", label.as_str()];
+    let made_from = format!("{}={origin}", build_source::LABEL);
+    let mut options = vec!["--label", label.as_str(), "--label", made_from.as_str()];
     let port = runtime.port().map(|port| format!("PORT={port}"));
     if let Some(port) = &port {
         options.extend(["--env", port.as_str()]);
@@ -660,15 +677,16 @@ fn commit_railpack(
     let cmd = start.as_slice();
     commit_image(machine, image, &options, cmd, &[])?;
     let config = image_config(machine, image, "read the new image configuration")?;
-    if config
-        .labels
-        .as_ref()
-        .and_then(|labels| labels.get(code_file::LABEL))
-        != Some(&json)
-    {
-        return Err(BuildError::Start(
-            "Docker did not keep the exact app settings label".to_owned(),
-        ));
+    for (key, value, description) in [
+        (code_file::LABEL, json.as_str(), "app settings"),
+        (build_source::LABEL, origin, "build source"),
+    ] {
+        let saved = config.labels.as_ref().and_then(|labels| labels.get(key));
+        if saved.map(String::as_str) != Some(value) {
+            return Err(BuildError::Start(format!(
+                "Docker did not keep the exact {description} label"
+            )));
+        }
     }
     if port.is_some_and(|port| !config.env.is_some_and(|env| env.contains(&port))) {
         return Err(BuildError::Start("Docker did not keep PORT".to_owned()));
@@ -905,6 +923,7 @@ fn build(
     image: &str,
     memory: Bytes,
     settings: &CodeFile,
+    origin: &str,
     person: &mut dyn Person,
 ) -> Result<(), BuildError> {
     show_limits(person, memory);
@@ -923,12 +942,14 @@ fn build(
         code_file::LABEL,
         serde_json::json!(settings.runtime)
     );
+    let made_from = format!("{}={origin}", build_source::LABEL);
     let variables = [
         ("ORCARGO_BUILDER", BUILDER),
         ("ORCARGO_BUILD_IMAGE", image),
         ("ORCARGO_BUILD_SOURCE", &*source),
         ("ORCARGO_BUILD_SECONDS", &seconds),
         ("ORCARGO_BUILD_LABEL", &label),
+        ("ORCARGO_SOURCE_LABEL", &made_from),
         ("ORCARGO_BUILD_FILE", &*dockerfile),
         ("ORCARGO_BUILD_TARGET", settings.target()),
     ];
@@ -960,7 +981,9 @@ fn build_step(
     let good = machine.step(&format!("{CLOCK}{command}"), variables, &mut |line| {
         late |= line == TOO_LONG;
         killed |= line.contains("exit code: 137") || line.contains("cannot allocate memory");
-        person.show(line);
+        if !line.starts_with("View build details:") {
+            person.show(line);
+        }
     });
     if command != BUILD && late {
         return Err(BuildError::TooLong);
@@ -1066,7 +1089,9 @@ mod tests {
         saved_start: Option<&'static str>,
         keep_parent: bool,
         planning: Option<Planning>,
-        bad_label: bool,
+        /// Which label Docker does not keep as it was given.
+        bad_label: Option<&'static str>,
+        ready: bool,
     }
 
     impl Pretend {
@@ -1082,7 +1107,8 @@ mod tests {
                 saved_start: None,
                 keep_parent: false,
                 planning: None,
-                bad_label: false,
+                bad_label: None,
+                ready: false,
             }
         }
 
@@ -1101,14 +1127,21 @@ mod tests {
                     .find(|pair| pair[0] == flag)
                     .map(|pair| pair[1].as_str())
             };
-            let (_, label) = value_of("--label").unwrap().split_once('=').unwrap();
+            let mut labels = create
+                .windows(2)
+                .filter(|pair| pair[0] == "--label")
+                .map(|pair| pair[1].split_once('=').unwrap())
+                .collect::<std::collections::BTreeMap<_, _>>();
+            if let Some(label) = self.bad_label {
+                labels.insert(label, "wrong label");
+            }
             let cmd = create
                 .iter()
                 .skip_while(|arg| *arg != "orcargo-code/abc-start:2")
                 .nth(1);
             serde_json::json!({
                 "Entrypoint": ["/bin/bash", "-c"], "Cmd": [cmd.map_or("original start", String::as_str)],
-                "Labels": { (code_file::LABEL): if self.bad_label { "wrong label" } else { label } },
+                "Labels": labels,
                 "Env": value_of("--env").into_iter().collect::<Vec<_>>(),
             }).to_string()
         }
@@ -1143,7 +1176,17 @@ mod tests {
                     (true, tags.to_owned())
                 }
                 ["image", "inspect", "--format", "{{json .Config}}", ..] => (true, self.config()),
+                ["info", "--format", "{{json .}}"] if self.ready => (
+                    true,
+                    r#"{"ServerVersion":"29","MemTotal":8000000000}"#.to_owned(),
+                ),
                 ["info", ..] => (true, "8000000000\n".to_owned()),
+                ["-Pk", ..] => (true, "head\n/dev/a 100 25 75 25% /\n".to_owned()),
+                [.., "config", "--format", "json"] => (
+                    true,
+                    r#"{"name":"blog","services":{"app":{"image":"orcargo-code/abc:1"}}}"#
+                        .to_owned(),
+                ),
                 ["buildx", "inspect", ..] => (
                     self.builder.is_some(),
                     self.builder.clone().unwrap_or_default(),
@@ -1219,7 +1262,8 @@ mod tests {
             unreachable!()
         }
         fn append(&self, _: &Path, _: &str) -> std::io::Result<()> {
-            unreachable!("a build writes no history")
+            assert!(self.ready, "a build writes no history");
+            Err(std::io::ErrorKind::PermissionDenied.into())
         }
         fn has_variable(&self, _: &str) -> bool {
             false
@@ -1251,7 +1295,95 @@ mod tests {
     }
 
     #[test]
-    fn the_build_passes_one_label_and_uses_the_chosen_file_and_stage() {
+    fn a_panel_build_reports_the_image_before_checking_and_asks_only_after_an_unsettled_change() {
+        use crate::job::{self, Jobs, Order, Origin};
+        use crate::text::ProgramText;
+
+        for (name, built, ready, history, question) in [
+            ("first", true, true, &[][..], false),
+            ("first-again", true, true, &["failed"], false),
+            ("update", true, true, &["succeeded"], false),
+            ("unsettled", true, true, &["succeeded", "failed"], true),
+            ("not-ready", true, false, &[], false),
+            ("build-failed", false, true, &[], false),
+        ] {
+            let folder = Folder::new(name);
+            let stack = folder.stack();
+            assert!(stack.settings.confirm);
+            let who = Asker::Person {
+                id: 1,
+                name: "ann".to_owned(),
+            };
+            let order: Order =
+                serde_json::from_str(r#"{"do":"build","version":"2","file":"blog.zip"}"#).unwrap();
+            let jobs = Jobs::of(&stack);
+            let (id, log) = jobs
+                .begin(&order.title(), 0, Some(&who), Origin::Panel)
+                .unwrap();
+            // A regression that asks again can read a reply immediately and fail the test.
+            jobs.reply(id, 1, false, None).unwrap();
+            let mut events = String::new();
+            for (ending, kind) in history.iter().zip(["install", "update"]) {
+                let started = serde_json::json!({
+                    "event": "started", "time": 1, "kind": kind,
+                    "from": "1", "to": "1", "first": 1, "before": null,
+                });
+                let finished =
+                    serde_json::json!({"event":"finished","time":2,"ending":ending,"message":""});
+                events += &[started.to_string(), finished.to_string(), String::new()].join("\n");
+            }
+            if !events.is_empty() {
+                std::fs::write(history::folder(&stack).join("history.jsonl"), events).unwrap();
+            }
+            let worked = history.contains(&"succeeded");
+            let zip = crate::unzip::tests::zipped(&[("Dockerfile", "FROM scratch")]);
+            std::fs::write(zip_file(&stack, &version("2")), zip).unwrap();
+            let machine = Pretend {
+                build: (
+                    &["#12 done", "View build details: docker-desktop://build"],
+                    built,
+                ),
+                ready,
+                ..Pretend::new(&folder.0)
+            };
+            job::work(&stack, &machine, id, &order, &log).unwrap();
+            let job = jobs.read(id).unwrap();
+            let lines: Vec<_> = job.lines.iter().map(ProgramText::as_str).collect();
+            let reported = lines
+                .iter()
+                .filter(|line| **line == "Version 2 is built.")
+                .count();
+            assert_eq!(reported, usize::from(built), "{lines:?}");
+            assert!(!lines
+                .iter()
+                .any(|line| line.starts_with("View build details:")));
+            assert_eq!(
+                lines.iter().any(|line| line.contains("Go on?")),
+                question,
+                "{lines:?}"
+            );
+            let output = lines.join("\n");
+            if built {
+                assert!(output.contains("#12 done\nVersion 2 is built."), "{output}");
+                assert_eq!(output.contains("first start of 2."), ready && !worked);
+                assert_eq!(output.contains("from 1 to 2."), ready && worked);
+            }
+            if built && !ready {
+                assert_eq!(
+                    job.problem.as_ref().map(ProgramText::as_str),
+                    Some(UpdateError::NotReady.to_string().as_str())
+                );
+            }
+            let made_from = format!(r#"{}={{"file":"blog.zip"}}"#, build_source::LABEL);
+            assert!(machine
+                .variables
+                .borrow()
+                .contains(&("ORCARGO_SOURCE_LABEL".to_owned(), made_from)));
+        }
+    }
+
+    #[test]
+    fn the_build_passes_both_labels_and_uses_the_chosen_file_and_stage() {
         let folder = Folder::new("code-settings");
         let machine = Pretend::new(&folder.0);
         folder.run(&machine, &mut listener()).unwrap();
@@ -1268,6 +1400,10 @@ mod tests {
         };
         let label = |json: &str| format!("{}={json}", code_file::LABEL);
         assert_eq!(variable("ORCARGO_BUILD_LABEL"), label("{}"));
+        assert_eq!(
+            variable("ORCARGO_SOURCE_LABEL"),
+            format!("{}={{}}", build_source::LABEL)
+        );
         assert_eq!(variable("ORCARGO_BUILD_FILE"), "");
         assert_eq!(variable("ORCARGO_BUILD_TARGET"), "");
         assert!(!machine.ran.borrow().iter().any(|line| line == "plan"));
@@ -1309,10 +1445,13 @@ mod tests {
         assert!(output.status.success());
         let stdout = String::from_utf8(output.stdout).unwrap();
         let args: Vec<_> = stdout.split_terminator('\0').collect();
-        assert_eq!(args.iter().filter(|arg| **arg == "--label").count(), 1);
+        assert_eq!(args.iter().filter(|arg| **arg == "--label").count(), 2);
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--label", &variable("ORCARGO_BUILD_LABEL")]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--label", &variable("ORCARGO_SOURCE_LABEL")]));
         assert!(args
             .windows(2)
             .any(|pair| pair == ["--file", &variable("ORCARGO_BUILD_FILE")]));
@@ -1368,10 +1507,12 @@ mod tests {
                 .find(|args| args.first().is_some_and(|arg| arg == "create"))
                 .unwrap();
             assert_eq!(
-                create[4..7],
+                create[4..9],
                 [
                     "--label",
                     &format!("{}={{}}", code_file::LABEL),
+                    "--label",
+                    &format!("{}={{}}", build_source::LABEL),
                     "orcargo-code/abc-start:2"
                 ]
             );
@@ -1380,7 +1521,7 @@ mod tests {
             } else {
                 Vec::new()
             };
-            assert_eq!(create[7..], command);
+            assert_eq!(create[9..], command);
             assert!(calls.iter().any(|args| args
                 == &[
                     "image",
@@ -1435,6 +1576,8 @@ mod tests {
                 [
                     "--label",
                     &expected,
+                    "--label",
+                    &format!("{}={{}}", build_source::LABEL),
                     "--env",
                     "PORT=3000",
                     "orcargo-code/abc-start:2",
@@ -1447,6 +1590,33 @@ mod tests {
             assert!(calls.iter().any(|args| args == &["rm", "-v", name]));
             assert_railpack_clean(&folder, &machine);
         }
+    }
+
+    #[test]
+    fn railpack_does_not_publish_an_image_missing_its_source_label() {
+        let folder = Folder::new("railpack-source");
+        std::fs::remove_file(folder.0.join("code/Dockerfile")).unwrap();
+        let machine = Pretend {
+            planning: Some(Planning::app(
+                "staticfile",
+                "caddy",
+                "2.10.0",
+                Some("caddy run"),
+            )),
+            bad_label: Some(build_source::LABEL),
+            ..Pretend::new(&folder.0)
+        };
+        let error = folder.run(&machine, &mut listener()).unwrap_err();
+        assert!(
+            error.to_string().contains("exact build source label"),
+            "{error}"
+        );
+        assert!(!machine
+            .ran
+            .borrow()
+            .iter()
+            .any(|line| line.starts_with("docker image tag ")));
+        assert_railpack_clean(&folder, &machine);
     }
 
     #[test]
@@ -1629,7 +1799,7 @@ mod tests {
                 planning: Some(planning),
                 build,
                 fail,
-                bad_label,
+                bad_label: bad_label.then_some(code_file::LABEL),
                 ..Pretend::new(&folder.0)
             };
             let mut person = Listener {

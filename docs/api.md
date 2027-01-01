@@ -101,22 +101,31 @@ A refusal is a sentence as plain text, to show as it is, except where the page h
 
 An app made in the panel from code or from an image has `"versions": true` in `GET stacks`. For any other stack the address answers `409`.
 
+### `GET stacks/<id>/versions`
+
 `GET stacks/<n>/versions`, for an operator or a key of one, lists the last five that ran well before the one in use, the last one first:
 
-```json
+```json answer
 {
   "format": 1,
   "version": "20261230-100000",
+  "source": {"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Add a page"},
   "data": true,
   "blocked": null,
   "earlier": [
-    { "version": "20261229-100000", "started": 1800000000, "backup": 1800003600, "refused": null },
-    { "version": "20261220-100000", "started": 1799000000, "backup": null,
+    { "version": "20261229-100000", "source": {"file":"blog.zip"}, "started": 1800000000, "backup": 1800003600, "refused": null },
+    { "version": "20261220-100000", "source": null, "started": 1799000000, "backup": null,
       "refused": "its image is not on this machine any more, so the code has to be built again" }
   ]
 }
 ```
 
+```json answer
+{"format":1,"version":"1.28","source":null,"data":false,"blocked":null,"earlier":[]}
+```
+
+- `source` describes the image of each version. For Git, `commit` is a 40- or 64-digit hex ID and `title` is its first line, which may be empty.
+  For a named zip upload, `file` is its name. An unknown or unreadable source is `null`.
 - `data` says whether Orcargo makes backups of the app. `started` and `backup`, the moment of the newest backup made while that version ran, are
   `null` when there is none. `refused` and `blocked` are as above.
 - `POST stacks/<n>/act` with `{"do": "back_to", "version": "20261229-100000", "data": "keep"}` starts it on the data as it is, for an operator or a
@@ -461,10 +470,12 @@ A request that says it is larger is closed without an answer, as every request t
 
 ### `POST apps/code`
 
-A confirmed owner makes an app of the code that was sent, which needs a `Dockerfile`. It is built and started in a change of its own: `id` is
+A confirmed owner makes an app of the code that was sent. It is built and started in a change of its own: `id` is
 its number, for `GET stacks/<number>/job`. `410` when the file is not here any more: send it again. A name that is refused does not use the file up.
 
 `entries` can be left out. It says what makes a new version safe, with the `entries` of [`POST stacks/<id>/entries`](#post-stacksidentries).
+The optional `file` gives the zip file's name for display. Orcargo keeps the last part of the name, up to 200 characters.
+Control characters are refused with `400`.
 
 ```json request
 {"name":"blog","upload":"0123456789abcdef0123456789abcdef"}
@@ -472,6 +483,10 @@ its number, for `GET stacks/<number>/job`. `410` when the file is not here any m
 
 ```json request
 {"name":"blog","upload":"0123456789abcdef0123456789abcdef","entries":{"data":"/data","before":"./migrate","health":"3000/health"}}
+```
+
+```json request
+{"name":"blog","upload":"0123456789abcdef0123456789abcdef","file":"blog.zip","entries":{"data":"/data","before":"./migrate","health":"3000/health"}}
 ```
 
 ```json answer
@@ -482,16 +497,23 @@ its number, for `GET stacks/<number>/job`. `410` when the file is not here any m
 
 A confirmed owner builds a new version of an app that was made from code, and updates to it when the build works. While the build runs, the
 version before goes on. `from_code` in `GET stacks` says which apps take this. The answer is the number of the change.
+After the build, Orcargo checks the machine and starts the version. It asks before starting only if the last change of an app that worked before is unsettled.
 
 ```json request
 {"upload":"0123456789abcdef0123456789abcdef"}
+```
+
+```json request
+{"upload":"0123456789abcdef0123456789abcdef","file":"blog.zip"}
 ```
 
 ```json answer
 {"id":2}
 ```
 
-Without `upload`, so with `{}`, the newest commit of the Git server of the app is built. `409` when it has none.
+The optional `file` follows the same rules as for `POST apps/code`. With `file` but no `upload`, the answer is `400`.
+With `{}`, the newest commit of the Git server of the app is built. The answer is `409` when it has none.
+The job is titled `Build <version>` and prints `Version <version> is built.` once the image is ready, before checking the machine.
 
 ### `GET stacks/<id>/entries`
 

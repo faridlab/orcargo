@@ -199,6 +199,11 @@ impl Server {
             });
         }
         if line.starts_with("docker image inspect")
+            && line.contains("io.github.faridlab.orcargo.source")
+        {
+            return Some(refused("image inspection failed"));
+        }
+        if line.starts_with("docker image inspect")
             && line.contains("io.github.faridlab.orcargo.app")
         {
             let version = line.rsplit_once(':').unwrap().1;
@@ -1745,6 +1750,9 @@ fn earlier(server: &Server) -> Vec<String> {
 #[test]
 fn an_app_goes_back_several_versions_on_the_data_of_now_without_a_build_or_a_migration() {
     let server = from_code(4);
+    let list = versions::list(&by_itself(true), &server).unwrap();
+    assert!(list.source.is_none());
+    assert!(list.earlier.iter().all(|one| one.source.is_none()));
     assert_eq!(earlier(&server), [day(3), day(2), day(1)]);
     let (error, saw) = back_to(&server, &day(2), Some(Database::Keep));
     assert!(error.is_none(), "{error:?}");

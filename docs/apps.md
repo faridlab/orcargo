@@ -55,7 +55,9 @@ orcargo build blog .
 
 **From a browser,** an owner uses **New app from code** on the page Stacks, with a zip file of the folder. Put the code at the top of the zip
 file or in its only folder, as in what a Git website gives you. For a new version, open the
-app and use **New version from a zip file**: Orcargo builds it, asks, and updates; the version before goes on until then. A zip file has at most
+app and use **New version from a zip file**. **Build and start** and **Build and update** give permission to build and start the version once
+the machine passes its checks. Orcargo asks again if the last change is unsettled, because the old version would not come back by itself.
+The version before goes on while the new one builds. A zip file has at most
 200 MB, and 1 GB and 100,000 files and folders when unpacked. It is removed after the build. A name in it such as `../file` is refused.
 
 In a terminal, `orcargo build` changes nothing that runs. It names the version, such as `20261230-143012` (the moment it was asked for, in UTC), and the
@@ -171,6 +173,9 @@ orcargo rollback --to 20261230-143012 --database keep
 
 In the browser, the card **Earlier versions** of the app does the same: **Go back…** beside a version. An operator may do that with the data as it is;
 putting data back takes an owner, their password and the name of the app.
+
+On the page and in `orcargo versions`, a version built from Git shows its short commit ID and title. A version built from a named zip upload
+shows the file name.
 
 In a terminal, run them in the folder of the app, or name its settings file with `--file`. Nothing is built again, so the version starts at once; Orcargo then
 watches it for ten seconds. An app with a data folder needs your choice about the data, every time:

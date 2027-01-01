@@ -226,6 +226,12 @@ another person or of the system's user, also not in the history and the job file
   or that turn text around, are refused in the name of a key and replaced in every other text there, also in the name of the
   system's user.
 
+## Builds from the page
+
+**Build and start** and **Build and update** give permission to start the version after the build and the machine check. Orcargo asks again
+when the last change is unsettled. The build shows its stages as they happen, keeps the reason and a next step visible if it fails, and links
+to an address when the app is running and has one. The app's versions show the Git commit and title or the zip file name when known.
+
 ## The API
 
 Everything is under `/api/v1/`, in JSON. "Role" is the lowest one. "Key" says whether a key for programs may call it. `web` with its own
@@ -273,7 +279,7 @@ the list of stacks; a page of folders has no addresses.
 | `POST stacks/<id>/variables`, `DELETE stacks/<id>/variables` | owner | no | Set or remove a variable. Requires a fresh confirmation |
 | `GET stacks/<id>/backups` | viewer | yes | How many backup archives a catalogue app keeps, their size, and how many were chosen to stay |
 | `GET stacks/<id>/restore-points` | operator | yes | The backups that are there, with their version and why one cannot be put back |
-| `GET stacks/<id>/versions` | operator | yes | The last versions of an app from code or an image, and why one cannot start again |
+| `GET stacks/<id>/versions` | operator | yes | The last versions of an app from code or an image, what they were made from when known, and why one cannot start again |
 | `POST stacks/<id>/backups` | owner | no | Choose how many of the newest stay, or all. Requires a fresh confirmation. Removes nothing by itself |
 | `POST stacks/<id>/backup-times` | owner | no | Choose the times of the day at which backups are made by themselves, or none. Requires a fresh confirmation |
 | `POST stacks/<id>/remove` | owner | no | Confirm the app name and order a final backup and container removal. An app without a backup command needs `without_backup` too, and is removed without one |

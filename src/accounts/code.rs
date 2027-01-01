@@ -1,13 +1,14 @@
 //! Apps from code that an owner sends as a zip file: the file, a new app of it, and a new version.
 
 use axum::http::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::api::{app_refusal, bad, read, session, text, Request};
 use super::entries::{given, Answers};
 use super::Accounts;
 use crate::apps;
 use crate::build;
+use crate::build_source::ZipName;
 use crate::machine::{Local, Machine};
 use crate::panel::{refuse, unknown, Panel, Refusal, Sent};
 use crate::store::{AccessError, Number};
@@ -21,6 +22,8 @@ type Answer = Result<String, Refusal>;
 struct NewApp {
     name: String,
     upload: String,
+    #[serde(default, deserialize_with = "file_name")]
+    file: Option<ZipName>,
     entries: Option<Answers>,
 }
 
@@ -29,6 +32,15 @@ struct NewApp {
 struct NewVersion {
     /// Without a file, the newest commit of the Git server of the app is built.
     upload: Option<String>,
+    #[serde(default, deserialize_with = "file_name")]
+    file: Option<ZipName>,
+}
+
+fn file_name<'de, D: Deserializer<'de>>(value: D) -> Result<Option<ZipName>, D::Error> {
+    let text = String::deserialize(value)?;
+    ZipName::from_request(&text)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 fn upload_refusal(error: &UploadError) -> Refusal {
@@ -70,6 +82,7 @@ impl Accounts {
         let NewApp {
             name,
             upload,
+            file,
             entries,
         } = read(request.body)?;
         let name = apps::Name::parse(name).map_err(|error| bad(&error))?;
@@ -103,7 +116,10 @@ impl Accounts {
                 &Local::new(stack.folder.clone()),
                 actor,
                 version,
-                Sent::File(Box::new(claim)),
+                Sent::File {
+                    claim: Box::new(claim),
+                    name: file,
+                },
             )
         });
         let id = begun.map_err(|why| Refusal {
@@ -132,17 +148,26 @@ impl Accounts {
             }
             Ok(actor)
         })?;
-        let NewVersion { upload } = read(request.body)?;
+        let NewVersion { upload, file } = read(request.body)?;
         let person = actor.person().ok_or_else(unknown)?;
+        if upload.is_none() && file.is_some() {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "give an upload with the file name",
+            ));
+        }
         let sent = match &upload {
             None => Sent::Git,
             Some(upload) => {
                 uploads::check(&self.data, person, upload)
                     .map_err(|error| upload_refusal(&error))?;
-                Sent::File(Box::new(move |to| {
-                    uploads::claim(&self.data, person, upload, to)
-                        .map_err(|error| upload_refusal(&error))
-                }))
+                Sent::File {
+                    claim: Box::new(move |to| {
+                        uploads::claim(&self.data, person, upload, to)
+                            .map_err(|error| upload_refusal(&error))
+                    }),
+                    name: file,
+                }
             }
         };
         let version = self.next_version()?;

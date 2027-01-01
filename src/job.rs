@@ -18,13 +18,14 @@ use crate::act::{self, Action};
 use crate::asker::Asker;
 use crate::backup;
 use crate::build::{self, Code};
+use crate::build_source::ZipName;
 use crate::code_app::Entries;
 use crate::config::{self, Stack};
 use crate::copies;
 use crate::deploy::{Plan, Server};
 use crate::follow::{self, Following};
 use crate::git::Source;
-use crate::history;
+use crate::history::{self, Attempt};
 use crate::lock;
 use crate::machine::Machine;
 use crate::progress::{Artifact, ReleaseRef, Stage};
@@ -87,6 +88,9 @@ pub enum ChangeOrder {
         /// The newest commit of the Git server of the app is built, and not a file.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         git: bool,
+        /// The display name of the zip file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<ZipName>,
     },
     /// Set what an app from code says about itself. The command in it runs in the container of the app only, where
     /// the code that the same owner sends runs anyway.
@@ -353,8 +357,8 @@ impl Order {
         machine: &dyn Machine,
         person: &mut dyn Person,
     ) -> Result<(), String> {
-        if let Self::Change(ChangeOrder::Build { version, git }) = self {
-            built(stack, machine, person, version, *git)?;
+        if let Self::Change(ChangeOrder::Build { version, git, file }) = self {
+            built(stack, machine, person, version, *git, file.as_ref())?;
         }
         // Not before: a build changes nothing that runs.
         let _lock = lock::change(stack).map_err(|error| error.to_string())?;
@@ -443,18 +447,20 @@ impl Order {
                 without_backup,
             }) => act::remove(stack, machine, person, name, *without_backup)
                 .map_err(|error| error.to_string()),
-            Self::Change(ChangeOrder::Backup {}) => {
-                person.show("Making a backup.");
-                let made = backup::then_tidy(stack, machine, person.asker())
-                    .map_err(|error| error.to_string())?;
-                person.show(&format!("Backup made at {}.", utc(made.time)));
-                for line in &made.tidied {
-                    person.show(line);
-                }
-                Ok(())
-            }
+            Self::Change(ChangeOrder::Backup {}) => back_up(stack, machine, person),
         }
     }
+}
+
+fn back_up(stack: &Stack, machine: &dyn Machine, person: &mut dyn Person) -> Result<(), String> {
+    person.show("Making a backup.");
+    let made =
+        backup::then_tidy(stack, machine, person.asker()).map_err(|error| error.to_string())?;
+    person.show(&format!("Backup made at {}.", utc(made.time)));
+    for line in &made.tidied {
+        person.show(line);
+    }
+    Ok(())
 }
 
 /// Builds a version of an app made in the panel, from its Git server or from the file that was sent.
@@ -464,6 +470,7 @@ fn built(
     person: &mut dyn Person,
     version: &Version,
     git: bool,
+    file: Option<&ZipName>,
 ) -> Result<(), String> {
     let source = if git {
         let source = Source::of(stack, machine).map_err(|error| error.to_string())?;
@@ -471,10 +478,13 @@ fn built(
     } else {
         None
     };
-    let code = source.as_ref().map_or(Code::Zip, Code::Git);
+    let code = source.as_ref().map_or(Code::Zip(file), Code::Git);
     // Such an app stands in the data folder of the panel.
     let data = stack.folder.parent().unwrap_or(&stack.folder);
-    build::run(stack, machine, data, code, version, None, person).map_err(|error| error.to_string())
+    build::run(stack, machine, data, code, version, None, person)
+        .map_err(|error| error.to_string())?;
+    person.show(&format!("Version {version} is built."));
+    Ok(())
 }
 
 /// Starts the version that was built, under the lock.
@@ -501,6 +511,12 @@ pub(crate) fn start_built(
         }
         // Whoever let new commits go live agreed to it, and nobody is there to ask.
         stack.settings.confirm = false;
+    } else {
+        // Who orders the build agrees to the start. Only a version that worked before, and would not come back by
+        // itself because the last change is unsettled, is worth a question.
+        let history = history::History::read(&stack, machine).map_err(|error| error.to_string())?;
+        stack.settings.confirm = history.attempts.iter().any(Attempt::settled)
+            && history.attempts.last().is_some_and(|last| !last.settled());
     }
     build::start(&stack, machine, person, version).map_err(|error| error.to_string())
 }
@@ -1012,6 +1028,7 @@ pub(crate) fn build_of_commit(
     let order = Order::Change(ChangeOrder::Build {
         version: version.clone(),
         git: true,
+        file: None,
     });
     let by = (&Asker::Commit, Origin::Commit);
     by_itself(stack, machine, launch, &order.title(), &order, by, note)
@@ -1337,6 +1354,21 @@ impl Person for Recorder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_build_orders_still_read_without_a_file_name() {
+        for text in [
+            r#"{"do":"build","version":"2"}"#,
+            r#"{"do":"build","version":"2","git":true}"#,
+        ] {
+            let order: Order = serde_json::from_str(text).unwrap();
+            assert!(matches!(
+                order,
+                Order::Change(ChangeOrder::Build { file: None, .. })
+            ));
+            assert_eq!(serde_json::to_string(&order).unwrap(), text);
+        }
+    }
 
     #[test]
     fn keeps_the_last_ones_and_knows_what_was_interrupted() {

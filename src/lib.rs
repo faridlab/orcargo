@@ -11,6 +11,7 @@ pub mod apps;
 pub mod asker;
 pub mod backup;
 pub mod build;
+pub mod build_source;
 mod catalogue;
 pub mod check;
 pub mod code_app;

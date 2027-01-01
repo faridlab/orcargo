@@ -56,7 +56,7 @@ their documentation, never code. We read them; we did not run them.
 | `orcargo rollback` | Goes back to the previous version; with `--to`, to one of the last five of an app from code or an image | Yes | 2 |
 | `orcargo follow <app> [on\|off]` | Whether `serve` builds and starts new commits of the app's Git server | Only the choice | |
 | `orcargo webhook <app> [on\|off]` | The address where a Git server says "look now", and its secret | Only these two | |
-| `orcargo versions` | Lists those five, with the moment of the newest backup that has the data of each | No | |
+| `orcargo versions` | Lists those five, with the source and the moment of the newest backup with the data of each when known | No | |
 | `orcargo install <version>` | The first start on a new server | Yes | 2 |
 | `orcargo deploy <version>` | From a laptop: sends the files of a version, and installs or updates on the server | Yes | 2 |
 | `orcargo deploy-key` | Prints the line for `authorized_keys` that binds an SSH key to one environment: it may look, and change the version | No | |
@@ -213,8 +213,8 @@ Without a Dockerfile, Railpack builds Node.js, Python, Go and static sites.
   side by side. A builder with a limit stopped it on both, while another container went on.
 - **Railpack already detects the runtime and prepares build steps.** Orcargo pins both images by digest so a tag change cannot replace them.
   Planning runs in the same limited builder as the build, so there is nothing to install on the server. The plan stays outside the code copy.
-- **Railpack drops Docker’s build labels.** Orcargo builds to a temporary tag and commits the label, the chosen port and any start override.
-  It verifies the saved settings before publishing the version tag. Its package cache is shared across versions of the same app only.
+- **Railpack drops Docker’s build labels.** Orcargo builds to a temporary tag and commits the labels, the chosen port and any start override.
+  It verifies them before publishing the version tag. Its package cache is shared across versions of the same app only.
 - **The price is a privileged container.** BuildKit needs that to make containers. So it is stopped after every build. After a kill of
   Orcargo itself it stays up until the next build ends.
 - **A build that takes too long is ended by stopping the builder.** Ending only the program that asked would let the build go on inside.
@@ -222,6 +222,8 @@ Without a Dockerfile, Railpack builds Node.js, Python, Go and static sites.
   machine; it does not prove that a build had enough.
 - **A build changes nothing that runs,** so it does not take the lock of the stack, and an update can run beside it. The result is an image
   with a tag that is the version, and the ordinary `install`, `update` and `rollback` do the rest.
+- **A build ordered on the page includes permission to start the version.** After the image is ready, the job checks that it is still wanted
+  and runs the machine check before it starts. It asks again when the last change is unsettled, since the earlier version would not come back by itself.
 - **The images have names that no registry has** (`orcargo-code/<random>`), with `pull_policy: never`. Orcargo only ever writes a tag under that name,
   so a build cannot replace an image of somebody else.
 - **The code is copied before the wait for another build,** so the version is the code of the moment it was asked for. The copy is private and
@@ -232,6 +234,8 @@ Without a Dockerfile, Railpack builds Node.js, Python, Go and static sites.
 - **The code’s runtime answers travel with the version** in the image label. Every build writes it, even when the code gives no answers.
   Install and update use the version’s before command and health page in preference to the owner’s answers for those keys. Status and recovery
   use the image named in the env file. When the code supplies a start command, the version tag becomes available after Docker has applied it.
+- **The source travels with the image in its own label.** Orcargo writes the commit and title, the name of the uploaded zip file, or an empty
+  object. It reads the labels of the available versions together when listing them. A label it cannot read gives an unknown source.
 - **A new data folder is moved while the old container still stands.** The volume is filled and backed up first, and only then the container
   is made anew. Until that moment every failure leads back to the container with the data in it. A file (`data-moving.json`) says from the first
   step to the last that this goes on: after a crash two places can hold data, so no start and no update runs before the move is settled.
