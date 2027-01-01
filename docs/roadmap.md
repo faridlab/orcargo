@@ -263,7 +263,7 @@ The rest of what makes a build easier to begin moved to 0.20.0, so that the repa
 
 ## 0.20.0: easier to begin with your code
 
-- [ ] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
+- [x] **6.8** Settings in the code: an optional file in the repository for build, start, port, health page and the "before"
   command. Secrets, limits and addresses are never read from it. `build`
 - [ ] **6.9** Apps without a Dockerfile, for a few languages first. `build`
 - [ ] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`

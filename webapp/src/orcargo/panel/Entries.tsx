@@ -32,11 +32,15 @@ export function useEntries(now?: Entries) {
 export function EntryFields({
   entries,
   first,
+  code,
 }: {
   entries: ReturnType<typeof useEntries>;
   first?: boolean;
+  code?: Said["code"];
 }) {
   const keeps = Boolean(entries.had?.data);
+  const codeWins =
+    " The code of this version gives its own and wins. Yours is used when the code gives none.";
   return (
     <>
       <Field
@@ -56,7 +60,10 @@ export function EntryFields({
         value={entries.before}
         onChange={(event) => entries.setBefore(event.target.value)}
         placeholder="./migrate"
-        hint="Runs in the new version before it starts, such as a migration. Write no secret in it: use a variable of the app."
+        hint={
+          "Runs in the new version before it starts, such as a migration. Write no secret in it: use a variable of the app." +
+          (code?.before ? codeWins : "")
+        }
         maxLength={1000}
       />
       <Field
@@ -65,7 +72,10 @@ export function EntryFields({
         value={entries.health}
         onChange={(event) => entries.setHealth(event.target.value)}
         placeholder="3000/health"
-        hint="The port and path of a page that answers while the app works."
+        hint={
+          "The port and path of a page that answers while the app works." +
+          (code?.health ? codeWins : "")
+        }
         maxLength={210}
       />
     </>
@@ -90,6 +100,8 @@ export function UntilItIsBuilt({ entries }: { entries?: Entries }) {
 export interface Said extends Entries {
   /** What a move of the data was bringing when it was cut off. */
   moving: Entries | null;
+  /** The answers of this version, or null when they could not be read. */
+  code: { start: string | null; before: string | null; health: string | null } | null;
 }
 
 export const askEntries = (number: number) => send<Said>(`stacks/${number}/entries`, "GET");
@@ -104,6 +116,34 @@ const setEntries = async (number: number, entries: Entries, was: Entries) =>
       was: only(was),
     })
   ).id;
+
+function Answer({
+  name,
+  owner,
+  code,
+  none,
+}: {
+  name: string;
+  owner?: string | null;
+  code?: string | null;
+  none?: string;
+}) {
+  const value = code ?? owner;
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd>
+        {value ? <code>{value}</code> : none}
+        {code ? <div className={s.quiet}>From the code</div> : null}
+        {code && owner && owner !== code ? (
+          <div className={s.quiet}>
+            Yours, not used now: <code>{owner}</code>
+          </div>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
 
 /** What the app says about itself, on its page. */
 export function SaidOfItself({
@@ -134,21 +174,27 @@ export function SaidOfItself({
       </>
     );
   }
-  const facts = [
-    ["Data folder", now.data, "Not set: no backup is made"],
-    ["Command before a start", now.before, "None"],
-    ["Health page", now.health, "None: running is enough"],
-  ] as const;
   return (
     <>
       <dl className={s.answers}>
-        {facts.map(([name, value, none]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value ? <code>{value}</code> : none}</dd>
-          </div>
-        ))}
+        <Answer name="Data folder" owner={now.data} none="Not set: no backup is made" />
+        {now.code?.start ? <Answer name="Start command" code={now.code.start} /> : null}
+        <Answer
+          name="Command before a start"
+          owner={now.before}
+          code={now.code?.before}
+          none="None"
+        />
+        <Answer
+          name="Health page"
+          owner={now.health}
+          code={now.code?.health}
+          none="None: running is enough"
+        />
       </dl>
+      {now.code === null ? (
+        <p className={s.quiet}>What the code of this version says could not be read.</p>
+      ) : null}
       <div className={s.actions}>
         <Button onClick={onChange}>{now.data ? "Change these…" : "Make new versions safe…"}</Button>
       </div>
@@ -202,7 +248,7 @@ function EntriesForm({ number, name, now, onClose, onBegun }: AWindow & { now: S
   const entries = useEntries(was);
   const { data, health } = entries.said;
   const moves = data !== null && data !== was.data;
-  const asks = health !== null && health !== was.health;
+  const asks = health !== null && health !== was.health && !now.code?.health;
   return (
     <ActWindow
       title={`New versions of ${name}`}
@@ -214,7 +260,7 @@ function EntriesForm({ number, name, now, onClose, onBegun }: AWindow & { now: S
         onBegun(id);
       }}
     >
-      <EntryFields entries={entries} first />
+      <EntryFields entries={entries} code={now.code} first />
       {moves ? (
         <p className={s.quiet}>
           {was.data
@@ -225,12 +271,17 @@ function EntriesForm({ number, name, now, onClose, onBegun }: AWindow & { now: S
       ) : null}
       {asks ? (
         <p className={s.quiet}>
-          Orcargo asks for the health page from now on, also of the version that runs. If only the
-          next version has it, the app shows as not healthy until then.
+          {now.code === null
+            ? "If the code gives no health page, Orcargo asks for yours from now on, also of the version that runs."
+            : "Orcargo asks for the health page from now on, also of the version that runs."}{" "}
+          If this page is used and only the next version has it, the app shows as not healthy until
+          then.
         </p>
       ) : null}
       {moves || asks ? null : (
-        <p className={s.quiet}>The next version uses these. Nothing that runs stops now.</p>
+        <p className={s.quiet}>
+          The next version uses these where its code gives none. Nothing that runs stops now.
+        </p>
       )}
     </ActWindow>
   );

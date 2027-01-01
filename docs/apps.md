@@ -139,6 +139,7 @@ can finish the preparation first.
 
 For `before` and `health`, the code wins when it gives an answer. Otherwise the owner's answer stays in force. Each image carries its
 answers, so going back uses that version's start and health page. The command before a start does not run on the way back.
+The app's page shows which answers come from the code and which of yours they override.
 
 The data folder, variables, secrets, limits and addresses belong on the server so the owner controls them. An unknown key refuses the build.
 

@@ -141,7 +141,11 @@ fn no_answer_log_or_file_holds_the_token_or_the_chat() {
         let chat = world.accounts.alert_chat().unwrap().unwrap();
         let error = chat
             .send(
-                &Messenger::new(world.telegram.clone(), world.restic.clone()),
+                &Messenger::new(
+                    world.telegram.clone(),
+                    world.restic.clone(),
+                    world.image_label.clone(),
+                ),
                 "x",
             )
             .unwrap_err()

@@ -495,19 +495,28 @@ Without `upload`, so with `{}`, the newest commit of the Git server of the app i
 
 ### `GET stacks/<id>/entries`
 
-What an app from code says about itself, for an owner; `null` is not said. `409` for an app that was not made from code, and for one whose
+The owner's answers for an app from code are `data`, `before` and `health`. An answer of `null` means none. `409` for an app that was not made from code, and for one whose
 `orcargo.yaml` or `compose.yaml` was changed by hand. `moving` is `null`, or the three answers that a move of the data was bringing when it was
 cut off. Nothing starts the app then until they are sent again.
 
+The `code` object has `start`, `before` and `health` for the version named in the env file. Each is a string or `null` if the code gives no answer.
+Its health page uses the same port and path form as the owner's. Where the code gives an answer, it wins.
+An image with no label gives no code answers.
+If the version or its image label could not be read, `code` is `null` and the owner's answers are still returned.
+
 ```json answer
-{"data":"/data","before":"./migrate","health":"3000/health","moving":null}
+{"data":"/data","before":"./migrate","health":"3000/health","moving":null,"code":{"start":"./serve","before":null,"health":"3000/ready"}}
+```
+
+```json answer
+{"data":"/data","before":"./migrate","health":"3000/health","moving":null,"code":null}
 ```
 
 ### `POST stacks/<id>/entries`
 
 A confirmed owner sets all three; one that is `null` or left out is taken away. `data` is the folder in the container that holds the data, `before`
-a command that runs in the new version before it starts, and `health` the port and path of a page that answers while the app works. `was` is what
-`GET` answered: when the app says something else by now, the answer is `409` and nothing is written over. `400` when one of them cannot be used, and
+a command that runs in the new version before it starts, and `health` the port and path of a page that answers while the app works. `was` holds the
+owner's answers from `GET`. When they have changed by now, the answer is `409` and nothing is written over. `400` when one of them cannot be used, and
 when a data folder would be taken away: it can only become another one.
 
 The answer is the number of a change, because a new data folder moves the data of the app into a volume: the app stops for it. The change asks

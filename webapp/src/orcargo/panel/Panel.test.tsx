@@ -2031,14 +2031,87 @@ describe("an app from code", () => {
     );
   });
 
+  it("shows the code's answers and edits the owner's answers", async () => {
+    const owner = { data: "/data", before: "./prepare", health: "8000/ready" };
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = { git: null };
+    server["GET stacks/3/entries"] = {
+      ...owner,
+      moving: null,
+      code: { start: "./serve", before: "./migrate", health: "8000/ready" },
+    };
+    server["POST stacks/3/entries"] = { id: 5 };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("Start command");
+    expect(screen.getByText("./serve").parentElement?.textContent).toContain("From the code");
+    expect(screen.getByText("./migrate").parentElement?.textContent).toContain("From the code");
+    expect(screen.getByText("8000/ready").parentElement?.textContent).toBe(
+      "8000/readyFrom the code",
+    );
+    expect(screen.getByText("./prepare").parentElement?.textContent).toBe(
+      "Yours, not used now: ./prepare",
+    );
+    expect(screen.getByText("/data").parentElement?.textContent).toBe("/data");
+
+    click("Change these…");
+    await waitFor(() =>
+      expect(dialog().getByLabelText<HTMLInputElement>(/^Command before a start/).value).toBe(
+        owner.before,
+      ),
+    );
+    expect(dialog().getAllByText(/The code of this version gives its own and wins/)).toHaveLength(
+      2,
+    );
+    type("Health page (optional)", "8000/live", dialog());
+    expect(dialog().queryByText(/Orcargo asks for the health page from now on/)).toBeNull();
+    expect(
+      dialog().getByText(/The next version uses these where its code gives none/),
+    ).toBeTruthy();
+    submit("Save");
+    await waitFor(() =>
+      expect(sent("POST stacks/3/entries")[0]?.body).toEqual({
+        entries: { ...owner, health: "8000/live" },
+        was: owner,
+      }),
+    );
+  });
+
+  it("shows the owner's answers when the code could not be read", async () => {
+    server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
+    server["GET stacks/3/variables"] = [];
+    server["GET stacks/3/git"] = { git: null };
+    server["GET stacks/3/entries"] = {
+      data: "/data",
+      before: "./prepare",
+      health: "8000/ready",
+      moving: null,
+      code: null,
+    };
+    await signedIn("owner", "#/stacks/3");
+    await screen.findByText("What the code of this version says could not be read.");
+    expect(screen.getByText("./prepare")).toBeTruthy();
+    expect(screen.getByText("8000/ready")).toBeTruthy();
+    expect(screen.queryByText("From the code")).toBeNull();
+    expect(screen.queryByText("Start command")).toBeNull();
+  });
+
   it("is told later where its data is, in a change that is shown", async () => {
     server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
     server["GET stacks/3/variables"] = [];
     server["GET stacks/3/git"] = { git: null };
-    server["GET stacks/3/entries"] = { data: null, before: null, health: null, moving: null };
+    server["GET stacks/3/entries"] = {
+      data: null,
+      before: null,
+      health: null,
+      moving: null,
+      code: { start: null, before: null, health: null },
+    };
     server["POST stacks/3/entries"] = refused(400, "give the data folder as a full path");
     await signedIn("owner", "#/stacks/3");
     await screen.findByText("Not set: no backup is made");
+    expect(screen.queryByText(/What the code of this version says/)).toBeNull();
+    expect(screen.queryByText("Start command")).toBeNull();
     click("New version from a zip file…");
     expect(dialog().getByText(/without a backup/)).toBeTruthy();
     fireEvent.click(dialog().getByRole("button", { name: "Close" }));
@@ -2060,7 +2133,7 @@ describe("an app from code", () => {
   });
 
   it("shows what was saved also when the change ended before anybody looked", async () => {
-    const now = { data: "/data", before: null, health: null, moving: null };
+    const now = { data: "/data", before: null, health: null, moving: null, code: null };
     server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
     server["GET stacks/3/variables"] = [];
     server["GET stacks/3/git"] = { git: null };
@@ -2094,7 +2167,7 @@ describe("an app from code", () => {
     server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
     server["GET stacks/3/variables"] = [];
     server["GET stacks/3/git"] = { git: null };
-    server["GET stacks/3/entries"] = { ...none, moving: { ...none, data: "/data" } };
+    server["GET stacks/3/entries"] = { ...none, moving: { ...none, data: "/data" }, code: null };
     server["POST stacks/3/entries"] = { id: 6 };
     await signedIn("owner", "#/stacks/3");
     fireEvent.click(await screen.findByRole("button", { name: "Finish the move…" }));
@@ -2111,7 +2184,13 @@ describe("an app from code", () => {
     server["GET stacks"] = [{ ...STACK, managed: true, from_code: true }];
     server["GET stacks/3/variables"] = [];
     server["GET stacks/3/git"] = { git: null };
-    server["GET stacks/3/entries"] = { data: "/data", before: null, health: null, moving: null };
+    server["GET stacks/3/entries"] = {
+      data: "/data",
+      before: null,
+      health: null,
+      moving: null,
+      code: null,
+    };
     await signedIn("owner", "#/stacks/3");
     fireEvent.click(await screen.findByRole("button", { name: "Change these…" }));
     await waitFor(() =>
