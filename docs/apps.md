@@ -55,9 +55,9 @@ orcargo build blog .
 ![The window for a new app from code: a zip file or a Git server, the data folder, and the command before a start](images/code.png)
 
 **From a browser,** an owner uses **New app from code** on the page Stacks, with a zip file of the folder. The `Dockerfile` is at the top of the zip
-file, or in its only folder, as in what a Git website gives you. For a new version, open the app and use **New version from a zip file**: Orcargo
-builds it, asks, and updates; the version before goes on until then. A zip file has at most 200 MB, and 1 GB and 100,000 files and folders when unpacked.
-It is removed after the build. A name in it such as `../file` is refused.
+file, or in its only folder, as in what a Git website gives you. An `orcargo.app.yaml` can name another Dockerfile. For a new version, open the
+app and use **New version from a zip file**: Orcargo builds it, asks, and updates; the version before goes on until then. A zip file has at most
+200 MB, and 1 GB and 100,000 files and folders when unpacked. It is removed after the build. A name in it such as `../file` is refused.
 
 In a terminal, `orcargo build` changes nothing that runs. It names the version, such as `20261230-143012` (the moment it was asked for, in UTC), and the
 `orcargo update` command that starts it. **Update** on the page takes the same version. Going back starts an earlier one, without a build.
@@ -98,12 +98,49 @@ changes: Orcargo has no backup of that. When going back fails too, Orcargo stops
   that version first. A folder that you change later must hold nothing that is not in the volume yet.
 - **The folder of the code cannot hold the data.** A volume there would keep the code of the first version, so Orcargo refuses the `WORKDIR` of
   the image and the folders above it. When your app does not run as root, make the data folder in the `Dockerfile` with the right owner.
-- **A health page that only the new version has** is asked of the version that runs now as well, so its status is bad until the update. After a failure Orcargo takes
-  the version before back when it runs, and says that its health was not verified.
-- Do not write a secret in the command: it stands in the settings file and in the history. Give it to the app as a variable.
+- **A health page that only the new version has**, when set by the owner, is asked of the version that runs now as well unless its code names
+  its own page. Then its status is bad until the update. After a failure Orcargo takes the version before back when it runs, and says when its
+  health was not verified.
+- Do not write a secret in the command. The command can appear in the settings file, the history or the image label. Give the secret to the
+  app as a variable.
 - With a data folder the app has what a catalogue app has: [backups](#put-the-data-back) by hand and at fixed times, copies in S3, a
   number of archives to keep, and a last backup when it is removed. A restore drill works for catalogue apps only.
 - An `orcargo.yaml` or `compose.yaml` of the app that you changed by hand is yours: Orcargo does not write these answers into it any more, and says so.
+
+### Settings that travel with the code
+
+A folder, zip file or Git repository can have an `orcargo.app.yaml` at the top of the code Orcargo builds.
+Keep it and the selected Dockerfile in the copied code. Names excluded by `.gitignore` are left out.
+
+```yaml
+version: 1
+build:
+  dockerfile: docker/web.Dockerfile
+  target: web
+start: ./server --quiet
+port: 3000
+health: /health
+before: ./migrate
+```
+
+| Key | What it does |
+|---|---|
+| `version` | Required. Use `1`. The file must be a regular file of at most 64 KB. |
+| `build.dockerfile` | A path inside the copied code, without `..`, spaces or a leading dash. The default is `Dockerfile` at the top. |
+| `build.target` | A Dockerfile stage. Its name starts with a letter. |
+| `start` | Runs with `sh -c` in place of the image's entrypoint and command. |
+| `port` | The port where the app listens, from 1 to 65535. |
+| `health` | The page Orcargo asks on that port. It starts with `/` and needs `port`. |
+| `before` | Runs with `sh` in the new version before it starts, with its data and variables. |
+
+Give `start` and `before` on one line of at most 1000 characters. Orcargo passes `start` to the shell as written. To give the server
+Docker's signals, use `start: exec ./server --quiet`. With steps before it, use `start: ./prepare && exec ./server --quiet` so the shell
+can finish the preparation first.
+
+For `before` and `health`, the code wins when it gives an answer. Otherwise the owner's answer stays in force. Each image carries its
+answers, so going back uses that version's start and health page. The command before a start does not run on the way back.
+
+The data folder, variables, secrets, limits and addresses belong on the server so the owner controls them. An unknown key refuses the build.
 
 ### Back to an earlier version
 

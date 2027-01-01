@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::asker::Asker;
 use crate::backup;
-use crate::code_app::EntryError;
+use crate::code_app::{EntryError, HealthPage};
 use crate::compose::{self, Container, Project};
 use crate::config::{self, Stack, UpdateConfig};
 use crate::files;
@@ -33,8 +33,8 @@ mod entries;
 mod to_backup;
 mod to_version;
 
+pub(crate) use entries::{code_for_version, moving, moving_to, KEEPS_ITS_FOLDER};
 pub use entries::{entries, set_entries};
-pub(crate) use entries::{moving, moving_to, KEEPS_ITS_FOLDER};
 pub use to_backup::{restore_to, Wish};
 pub use to_version::{rollback_to, Back};
 
@@ -134,6 +134,9 @@ pub enum UpdateError {
     /// What an app from code says about itself cannot be used or changed.
     #[error(transparent)]
     Entries(#[from] EntryError),
+    /// The image does not give readable answers for this version.
+    #[error("version {0} cannot start: its image is not on this machine, or what its code says about itself cannot be read. Build it again with `orcargo build`")]
+    CodeLabel(Version),
     /// It failed, and a person must decide.
     #[error("{0}")]
     Failed(String),
@@ -431,12 +434,16 @@ impl<'a> Change<'a> {
     }
 
     /// Stops before anything is changed when this change needs a proof that nothing can give.
-    fn need_proof(&mut self, release: &Release<'_>) -> Result<(), UpdateError> {
+    fn need_proof(
+        &mut self,
+        release: &Release<'_>,
+        page: Option<&HealthPage>,
+    ) -> Result<(), UpdateError> {
         let health = &self.stack.settings.health;
         self.must_prove = health
             .required
             .unwrap_or(release.files.is_some() || release.unwatched);
-        if !self.must_prove || health.url.is_some() || health.command.is_some() {
+        if !self.must_prove || page.is_some() || health.url.is_some() || health.command.is_some() {
             return Ok(());
         }
         // The env file still names the version before, so that is the one the images have now.
@@ -491,10 +498,15 @@ impl<'a> Change<'a> {
     }
 
     /// Everything that can refuse a version before the person is asked.
-    fn may_begin(&mut self, version: &Version, release: &Release<'_>) -> Result<(), UpdateError> {
+    fn may_begin(
+        &mut self,
+        version: &Version,
+        release: &Release<'_>,
+        page: Option<&HealthPage>,
+    ) -> Result<(), UpdateError> {
         self.tell_allowed(version, release)?;
         ready(&check::run(self.stack, self.machine), self.person)?;
-        self.need_proof(release)
+        self.need_proof(release, page)
     }
 
     /// Writes that a change starts. Where the gateway cannot get out of the way, nothing starts.
@@ -820,39 +832,14 @@ pub fn update_to(
     release: Release<'_>,
 ) -> Result<(), UpdateError> {
     let steps: &UpdateConfig = stack.settings.update.as_ref().ok_or(UpdateError::NotSet)?;
-    let mut change = Change::new(stack, machine, person)?;
-    let written = version::current(&change.settings, change.setting)?;
-    let history = History::read(stack, machine)?;
-    let started = match history.attempts.last() {
-        Some(last) => last.kind != Kind::Install || last.settled(),
-        // Docker that does not answer is a finding of the check below.
-        None => compose::containers(stack, machine).map_or(true, |found| !found.is_empty()),
-    };
-    if !started {
-        return Err(UpdateError::Nothing);
-    }
-    // After a failure the env file can name a version that never worked. The last one that did, and
-    // what is known about the database, come from the unfinished attempt.
-    let open = history.attempts.last().filter(|last| !last.settled());
-    let from = match open {
-        Some(last) => {
-            change.before = last.before;
-            change.files.clone_from(&last.files);
-            let good = match last.kind {
-                Kind::Update => &last.from,
-                Kind::Rollback | Kind::Install => &last.to,
-            };
-            good.clone()
-        }
-        None => written,
-    };
-    // New files kept those of an unfinished change as well, so they lead back to the same version.
-    change.files = release.files.cloned().or(change.files);
-    if open.is_none() && from == *to {
-        return Err(UpdateError::Same(from));
-    }
-
-    change.may_begin(to, &release)?;
+    let (mut change, from) = prepare_update(stack, machine, person, to, &release)?;
+    let code = code_for_version(stack, machine, Some(to))?;
+    let page = code
+        .as_ref()
+        .and_then(|(_, runtime)| runtime.health.as_ref());
+    let version_steps = code.as_ref().map(|(owner, runtime)| owner.steps(runtime));
+    let steps = version_steps.as_ref().map_or(steps, |steps| &steps.update);
+    change.may_begin(to, &release, page)?;
     change.person.show(&format!(
         "\n{}, {}: from {from} to {to}.",
         stack.name, stack.environment
@@ -881,10 +868,9 @@ pub fn update_to(
     let started = machine.now();
     // The backup of an earlier attempt counts only while that attempt may have changed the database;
     // otherwise the old version ran on, and a new backup holds more.
-    change.first = match (open, change.before) {
-        (Some(last), Some(_)) => last.first,
-        _ => started,
-    };
+    if change.before.is_none() {
+        change.first = started;
+    }
     change.begin(&Event::Started {
         time: started,
         kind: Kind::Update,
@@ -935,6 +921,49 @@ pub fn update_to(
     Ok(())
 }
 
+fn prepare_update<'a>(
+    stack: &'a Stack,
+    machine: &'a dyn Machine,
+    person: &'a mut dyn Person,
+    to: &Version,
+    release: &Release<'_>,
+) -> Result<(Change<'a>, Version), UpdateError> {
+    let mut change = Change::new(stack, machine, person)?;
+    let written = version::current(&change.settings, change.setting)?;
+    let history = History::read(stack, machine)?;
+    let started = match history.attempts.last() {
+        Some(last) => last.kind != Kind::Install || last.settled(),
+        // Docker that does not answer is a finding of the check below.
+        None => compose::containers(stack, machine).map_or(true, |found| !found.is_empty()),
+    };
+    if !started {
+        return Err(UpdateError::Nothing);
+    }
+    // After a failure the env file can name a version that never worked. The last one that did, and
+    // what is known about the database, come from the unfinished attempt.
+    let open = history.attempts.last().filter(|last| !last.settled());
+    let from = match open {
+        Some(last) => {
+            change.before = last.before;
+            change.first = last.first;
+            change.files.clone_from(&last.files);
+            let good = match last.kind {
+                Kind::Update => &last.from,
+                Kind::Rollback | Kind::Install => &last.to,
+            };
+            good.clone()
+        }
+        None => written,
+    };
+    // New files kept those of an unfinished change as well, so they lead back to the same version.
+    change.files = release.files.cloned().or(change.files);
+    if open.is_none() && from == *to {
+        return Err(UpdateError::Same(from));
+    }
+
+    Ok((change, from))
+}
+
 /// Starts a stack for the first time.
 ///
 /// # Errors
@@ -980,7 +1009,13 @@ pub fn install_of(
             }
         }
     }
-    change.may_begin(version, &release)?;
+    let code = code_for_version(stack, machine, Some(version))?;
+    let page = code
+        .as_ref()
+        .and_then(|(_, runtime)| runtime.health.as_ref());
+    let version_steps = code.as_ref().map(|(owner, runtime)| owner.steps(runtime));
+    let steps = version_steps.as_ref().map_or(steps, |steps| &steps.install);
+    change.may_begin(version, &release, page)?;
     change.person.show(&format!(
         "\n{}, {}: first start of {version}.",
         stack.name, stack.environment
@@ -1300,6 +1335,7 @@ pub fn rollback(
     // As when it goes back by itself: the page that is asked for can be one that only the newer version has.
     change.running_is_enough = stack.settings.rollback.automatic;
     change.files.clone_from(&last.files);
+    code_for_version(stack, machine, Some(&to))?;
     let named = chosen_backup(last)?;
     still_kept(&change, &to)?;
     let moment = last.before.map(utc).unwrap_or_default();

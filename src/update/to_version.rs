@@ -4,8 +4,8 @@
 //! makes room again for the one that ran a moment ago. After data was put back only a person decides.
 
 use super::{
-    back_up_first, back_up_question, utc, Change, Database, Ending, Event, Kind, Machine, Person,
-    Stack, UpdateError,
+    back_up_first, back_up_question, code_for_version, utc, Change, Database, Ending, Event, Kind,
+    Machine, Person, Stack, UpdateError,
 };
 use crate::history::History;
 use crate::restore_points::{self, BackupName};
@@ -143,41 +143,18 @@ pub fn rollback_to(
     if backup.is_none() {
         whole_data(stack, machine)?;
     }
+    let code = code_for_version(stack, machine, Some(to))?;
     change.person.show(&format!(
         "\n{}, {}: back from {from} to {to}.",
         stack.name, stack.environment
     ));
-    let (question, ask) = match (database, &backup) {
-        // Losing data is always asked, also where other changes are not.
-        (Database::Restore { without_backup }, Some((_, made))) => {
-            (back_up_question(&utc(*made), without_backup), true)
-        }
-        _ => (
-            format!("{to} starts on the data as it is now, and the app stops for a moment. Go on?"),
-            stack.settings.confirm,
-        ),
-    };
-    if ask && !wish.agreed && !change.person.agrees(&question) {
-        return Err(UpdateError::Refused);
-    }
-    let mut kept = None;
-    if let Database::Restore {
-        without_backup: false,
-    } = database
-    {
-        kept = Some(back_up_first(&mut change)?);
-        // Making a backup must not have touched the one that is asked for.
-        if Some(backup_of(&versions::list(stack, machine)?, to, None)?) != backup {
-            return Err(UpdateError::NotRestored(format!(
-                "the backup with the data of {to} changed while the data of now was backed up"
-            )));
-        }
-    }
+    let kept = confirm_and_keep(&mut change, wish, database, backup.as_ref())?;
 
     change.before = backup.as_ref().map(|(_, made)| *made);
     change.backup = backup.as_ref().map(|(name, _)| name);
-    // The health page can be one that only a later version has.
-    change.running_is_enough = stack.settings.rollback.automatic;
+    // The owner's page can belong to a later version. A page from the image belongs to this one.
+    change.running_is_enough = stack.settings.rollback.automatic
+        && code.is_none_or(|(_, runtime)| runtime.health.is_none());
     change.begin(&Event::Started {
         time: machine.now(),
         kind: Kind::Rollback,
@@ -226,6 +203,45 @@ pub fn rollback_to(
             )))
         }
     }
+}
+
+/// Asks before going back and, when asked, keeps the data as it is now.
+fn confirm_and_keep(
+    change: &mut Change<'_>,
+    wish: &Back<'_>,
+    database: Database,
+    backup: Option<&(BackupName, u64)>,
+) -> Result<Option<u64>, UpdateError> {
+    let to = wish.version;
+    let (question, ask) = match (database, backup) {
+        // Losing data is always asked, also where other changes are not.
+        (Database::Restore { without_backup }, Some((_, made))) => {
+            (back_up_question(&utc(*made), without_backup), true)
+        }
+        _ => (
+            format!("{to} starts on the data as it is now, and the app stops for a moment. Go on?"),
+            change.stack.settings.confirm,
+        ),
+    };
+    if ask && !wish.agreed && !change.person.agrees(&question) {
+        return Err(UpdateError::Refused);
+    }
+    let mut kept = None;
+    if let Database::Restore {
+        without_backup: false,
+    } = database
+    {
+        kept = Some(back_up_first(change)?);
+        // Making a backup must not have touched the one that is asked for.
+        let still = backup_of(&versions::list(change.stack, change.machine)?, to, None)?;
+        if Some(&still) != backup {
+            return Err(UpdateError::NotRestored(format!(
+                "the backup with the data of {to} changed while the data of now was backed up"
+            )));
+        }
+    }
+
+    Ok(kept)
 }
 
 /// Starts the version that ran a moment ago. No step touched its data.

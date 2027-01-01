@@ -13,6 +13,7 @@ use crate::probe::{self, message_of};
 use crate::report::{Finding, Outcome, Report, Service};
 use crate::settings::Settings;
 use crate::units::Length;
+use crate::update::code_for_version;
 use crate::version;
 use crate::watch;
 
@@ -142,16 +143,27 @@ pub fn running(
     if let Some(url) = &health.url {
         findings.push(probe::address(machine, settings, url));
     }
-    if let Some(line) = &health.command {
-        findings.push(probe::command(machine, settings, "application", line));
-    }
-    if health.url.is_none() && health.command.is_none() {
-        findings.push(Finding::no_check(
-            "application",
-            "no health address or command is set",
-        ));
-    }
+    findings.extend(application(stack, machine, settings));
     (services, findings)
+}
+
+fn application(stack: &Stack, machine: &dyn Machine, settings: &Settings) -> Option<Finding> {
+    const APP: &str = "application";
+    let health = &stack.settings.health;
+    match code_for_version(stack, machine, None) {
+        Ok(Some((_, code))) if code.health.is_some() => code
+            .health
+            .map(|page| probe::command(machine, settings, APP, &page.line())),
+        Err(error) => Some(Finding::new(APP, Outcome::Unknown, error.to_string())),
+        Ok(_) => match &health.command {
+            Some(line) => Some(probe::command(machine, settings, APP, line)),
+            None if health.url.is_none() => Some(Finding::no_check(
+                APP,
+                "no health address or command is set",
+            )),
+            None => None,
+        },
+    }
 }
 
 /// What shows that this version of the application works, and not only runs: its own address or command, or the

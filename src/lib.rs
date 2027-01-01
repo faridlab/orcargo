@@ -14,6 +14,7 @@ pub mod build;
 mod catalogue;
 pub mod check;
 pub mod code_app;
+mod code_file;
 pub mod compose;
 pub mod compose_app;
 pub mod config;
