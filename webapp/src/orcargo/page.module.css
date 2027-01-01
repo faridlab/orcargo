@@ -982,6 +982,8 @@ h1.brand {
 /* A long list scrolls by itself, so that what follows it in the window stays near. */
 .githubRepositories {
   display: grid;
+  flex: 1 1 100%;
+  min-width: 0;
   gap: 8px;
   max-height: 320px;
   overflow-y: auto;

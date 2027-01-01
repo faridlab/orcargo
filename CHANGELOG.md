@@ -5,10 +5,33 @@ break something, and says so here.
 
 ## [Unreleased]
 
-- Owners can connect GitHub accounts and organizations in the panel and pick repositories for apps. Orcargo renews read access before builds and follow checks.
-- Going back to 0.20.0 needs a panel backup from before the upgrade because the database schema changed.
-- Status and failed starts, restarts and updates explain why a service is not well. Operators can see its last failed health check and up to ten recent log lines.
-- Start and Restart on the page wait for the services to become healthy. A service without a health check must run steadily for ten seconds.
+## [0.21.0] - 2027-01-02
+
+Choose the code of an app from a list of your GitHub repositories, and read why a service is not well.
+
+**Before you upgrade:**
+
+- **Make a backup of the panel first:** `orcargo panel backup <folder>`. This version adds a table to the database of the panel, and 0.20.0 does not
+  open a database that 0.21.0 used. To go back you need [that backup](https://github.com/faridlab/orcargo/blob/v0.21.0/docs/guide/stacks.md#back-up-the-panel). Your apps
+  and their data stay as they are.
+- **Start** and **Restart** on the page take longer, as they wait until the service is healthy, at most `health.wait` (2 minutes when you set nothing). The stack
+  is locked for that time. A change that used to end well although the service did not work now ends as failed.
+- No field of `--json` or the API went away.
+
+**New:**
+
+- [Connect GitHub](https://github.com/faridlab/orcargo/blob/v0.21.0/docs/apps.md#connect-github) in Settings, and choose repositories from a list, private ones too. Each account or organization gets a GitHub
+  App of your own that can only read. Orcargo makes a token for one repository that lasts an hour, and renews it for a build and for looking for new commits.
+- `orcargo status` and the page say [why a service is not well](https://github.com/faridlab/orcargo/blob/v0.21.0/docs/guide/browser.md): how it ended, whether it ran out of memory, and how often Docker started it
+  again, with what the last failed health check said and its last ten lines. Values of settings are hidden. A viewer and the chat of the alerts get the sentence only.
+- `--json` has the same in the new field `why` of a service.
+- **Start, Restart and Start all** on the page end when the service is healthy, or say why it is not. They stop waiting early when the service ended, its
+  check fails, or it crashes again and again. A service without a health check must run for ten seconds.
+- An update that fails because a service is not well names the reason.
+
+**Not in it yet:** only github.com can be connected, not GitHub Enterprise. A new commit goes live within about a minute; to be faster, set the
+webhook by hand. When the network stops answering in the middle of a build without a `Dockerfile`, it can take until the limit of 30 minutes before the
+build gives up. Submodules and files in Git LFS are not fetched.
 
 ## [0.20.0] - 2027-01-01
 
