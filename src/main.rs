@@ -767,7 +767,14 @@ fn watch(place: &Place, once: bool, test: bool) -> anyhow::Result<ExitCode> {
         watcher = watcher.names_in(data);
     }
     if test {
-        watcher.test()?;
+        let mut all_sent = true;
+        for result in watcher.test()? {
+            print(&format!("{result}\n"))?;
+            all_sent &= result.sent();
+        }
+        if !all_sent {
+            return Ok(ExitCode::FAILURE);
+        }
         print("Sent the test alert. Check the configured destinations.\n")?;
         return Ok(ExitCode::SUCCESS);
     }

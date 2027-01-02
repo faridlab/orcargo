@@ -273,23 +273,27 @@ Connecting GitHub with one click (6.10) moved to 0.21.0, so that the rest did no
 
 ## 0.21.0: your repositories, and why it fails
 
-The rest of daily work moved to 0.22.0, so that these did not wait for it.
+The rest of daily work moved to later versions, so that these did not wait for it.
 
 - [x] **6.10** Connect GitHub with one click, and choose repositories from a list. `build`
 - [x] **8.3** "Why?": exit code, out of memory, the last health check, the last lines, for a service that is not well. `core`
 - [x] **8.6** A restart from the page ends when the service is healthy, or says that it is not. `core`
 
-## 0.22.0: daily work
+## 0.22.0: alerts where you read them
+
+The rest of daily work moved to 0.23.0, so that this did not wait for it.
+
+- [x] **8.2** Alerts by signed webhook and email, beside Telegram, and a message when a change ends. `core` `page`
+
+## 0.23.0: daily work
 
 - [ ] **8.1** Named tasks of an app, such as clearing a cache, from the terminal and the page; also at fixed times. `core`
-- [ ] **8.2** Alerts by webhook and email, beside Telegram; a message when a change ends. `core`
-  *A webhook exists since 0.7.0, for errors in logs only.*
 - [ ] **8.4** Logs of a longer time and of all services together, and saving them. `server`
   *`orcargo logs` shows all services together since 0.9.0. The logs of replaced containers are not kept yet.*
 - [ ] **8.5** Memory and processor limits for an app, and a page that shows what each app and the machine use now. `page`
 - [ ] **8.7** Protect an app with a password, or open it to some addresses only. `gateway`
 
-## 0.23.0: reach
+## 0.24.0: reach
 
 - [ ] **9.1** `orcargo open <server>` opens the tunnel and the panel. `server`
 - [ ] **9.2** The panel under a public name: only by choice, through the gateway, on a name no app can take, with the second

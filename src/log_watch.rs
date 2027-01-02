@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+use crate::alert_webhook::allowed_url;
 use crate::config::{LogWatchConfig, LogWebhookConfig, Stack};
 use crate::machine::Machine;
 use crate::settings::Settings;
@@ -98,23 +99,6 @@ impl Webhook {
             Err(LogError::Delivery)
         }
     }
-}
-
-fn allowed_url(url: &str) -> bool {
-    if url.bytes().any(|c| !c.is_ascii_graphic()) {
-        return false;
-    }
-    if let Some(rest) = url.strip_prefix("https://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        return !host.is_empty() && !host.contains(['@', '\\']);
-    }
-    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else {
-        return false;
-    };
-    let Some((port, _path)) = rest.split_once('/') else {
-        return false;
-    };
-    port.parse::<std::num::NonZeroU16>().is_ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -532,16 +516,6 @@ mod tests {
         assert_eq!(level("[ERROR] sample"), Some(Level::Error));
         assert_eq!(level("warning: error counter changed"), None);
         assert_eq!(level(r#"{"level":"info","msg":"error budget"}"#), None);
-    }
-
-    #[test]
-    fn only_allows_plain_http_for_the_ipv4_loopback_receiver() {
-        assert!(allowed_url("https://example.test/incidents"));
-        assert!(allowed_url("http://127.0.0.1:8080/incidents"));
-        assert!(!allowed_url("http://example.test/incidents"));
-        assert!(!allowed_url("http://127.0.0.1:80@example.test/incidents"));
-        assert!(!allowed_url("https://user:password@example.test/incidents"));
-        assert!(!allowed_url("file:///var/log/incident"));
     }
 
     #[test]

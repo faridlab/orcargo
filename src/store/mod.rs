@@ -36,6 +36,7 @@ use thiserror::Error;
 
 pub use access::AccessError;
 pub use activity::{Activity, What};
+pub(crate) use alerts::AlertEdit;
 #[cfg(test)]
 pub(crate) use alerts::TEST_EVERY as ALERT_TEST_EVERY;
 pub(crate) use copy::{Copy, Taken};

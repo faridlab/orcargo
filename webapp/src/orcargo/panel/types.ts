@@ -88,7 +88,7 @@ export interface Watch {
   why?: string;
   looked: number | null;
   waiting: number;
-  /** Whether a chat is told of its problems. Left out for a stack that is not watched. */
+  /** Whether a chat, a webhook or an email address is told of its problems. Left out for a stack that is not watched. */
   told?: boolean;
   problems: { label: string; since: number; detail: string }[];
 }

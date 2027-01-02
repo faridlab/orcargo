@@ -219,10 +219,16 @@ export function deed(what: string, about: string, person: string): string {
     case "stack_removed":
       return `took the stack ${about.replace(/^\d+: /, "")} off the list`;
     case "alerts_set":
+      if (about === "webhook") return "set the webhook for alerts";
+      if (about === "email") return "set up email alerts";
       return "set the chat that is told of problems";
     case "alerts_removed":
+      if (about === "webhook") return "removed the webhook for alerts";
+      if (about === "email") return "removed email alerts";
       return "removed the chat that is told of problems";
     case "alerts_tested":
+      if (about === "webhook") return "sent a test message to the webhook";
+      if (about === "email") return "sent an email test message";
       return "sent a test message to the chat of the alerts";
     case "copies_set":
       return "set the S3 storage for copies";

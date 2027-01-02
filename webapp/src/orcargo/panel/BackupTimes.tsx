@@ -62,8 +62,8 @@ export function BackupTimes({
                   The next one is <When at={next} /> where you are.{" "}
                 </>
               )}
-              One that fails or is missed is shown under Problems, and sent to the chat of the
-              alerts when one is set.
+              One that fails or is missed is shown under Problems, and sent to the alert
+              destinations that are set.
             </span>
           </p>
         )}

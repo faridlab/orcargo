@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AT_ONCE, request, sendWith } from "../api";
 import { Root } from "../Root";
 import { deed } from "./Activity";
+import { Alerts } from "./Alerts";
 import { arrived, forgetArrival, takeCode, takeGitHubCode } from "./arrival";
 import { ME_EVERY } from "./Panel";
 import { routeOf } from "./route";
@@ -1713,6 +1714,11 @@ describe("a backup now", () => {
 describe("alerts", () => {
   const SET = { set: true, kind: "telegram", since: 1_800_000_000, readable: true };
   const TOKEN = "123456:invented-token";
+  const NAMES = ["Telegram chat", "Webhook", "Email"] as const;
+  const row = async (name: (typeof NAMES)[number]) =>
+    within(await screen.findByRole("group", { name }));
+  const openSetup = async (name: (typeof NAMES)[number]) =>
+    fireEvent.click((await row(name)).getByRole("button", { name: "Set up…" }));
   const fill = () => {
     const field = dialog().getByLabelText("Bot token") as HTMLInputElement;
     // Hidden as it is typed or pasted, until the person asks to see it, and hidden again on the next press.
@@ -1728,14 +1734,14 @@ describe("alerts", () => {
   it("shows an admin how it stands, and gives only an owner the buttons", async () => {
     server["GET alerts"] = SET;
     await signedIn("admin", "#/settings");
-    await screen.findByText("A Telegram chat is told");
-    expect(screen.getByText("Only an owner can set, test or remove the chat.")).toBeTruthy();
-    for (const name of ["Send a test message", "Replace…", "Remove…", "Set up alerts…"]) none(name);
+    await (await row("Telegram chat")).findByText(/^Is told since /);
+    expect(screen.getByText("An owner can set this.")).toBeTruthy();
+    for (const name of ["Send a test message", "Replace…", "Remove…", "Set up…"]) none(name);
     cleanup();
     server["GET alerts"] = { set: false };
     await signedIn("owner", "#/settings");
-    await screen.findByText("No chat is set, so nobody is told.");
-    expect(button("Set up alerts…")).toBeTruthy();
+    await screen.findByText("Nobody is told.", { selector: "strong" });
+    expect((await row("Telegram chat")).getByRole("button", { name: "Set up…" })).toBeTruthy();
     none("Send a test message");
     none("Remove…");
   });
@@ -1751,7 +1757,7 @@ describe("alerts", () => {
       advice: "The bot may not write first. Open the bot in Telegram and test again.",
     };
     await signedIn("owner", "#/settings");
-    fireEvent.click(await screen.findByRole("button", { name: "Set up alerts…" }));
+    await openSetup("Telegram chat");
     // The way to a token and a chat number is on the page, for who never made a bot.
     expect(dialog().getByRole("link", { name: "@BotFather" })).toBeTruthy();
     expect(dialog().getByText(/getUpdates/)).toBeTruthy();
@@ -1775,13 +1781,13 @@ describe("alerts", () => {
     fireEvent.click(dialog().getByRole("button", { name: "Send another test message" }));
     await screen.findByText("The test message was sent");
     fireEvent.click(dialog().getByRole("button", { name: "Done" }));
-    await screen.findByText("A Telegram chat is told");
+    await (await row("Telegram chat")).findByText(/^Is told since /);
   });
 
   it("empties the token field when the answer is no, and says which part is wrong", async () => {
     server["POST alerts"] = refused(400, "That cannot be a chat.");
     await signedIn("owner", "#/settings");
-    fireEvent.click(await screen.findByRole("button", { name: "Set up alerts…" }));
+    await openSetup("Telegram chat");
     fill();
     fireEvent.click(dialog().getByRole("button", { name: "Save" }));
     await screen.findByText("That cannot be a chat.");
@@ -1802,7 +1808,7 @@ describe("alerts", () => {
       return {};
     };
     await signedIn("owner", "#/settings");
-    fireEvent.click(await screen.findByRole("button", { name: "Set up alerts…" }));
+    await openSetup("Telegram chat");
     fill();
     fireEvent.click(dialog().getByRole("button", { name: "Save" }));
     await screen.findByRole("dialog", { name: "Give your password again" });
@@ -1821,7 +1827,7 @@ describe("alerts", () => {
     expect(button("Set them again…")).toBeTruthy();
     // A test cannot arrive, so none is offered before it is repaired.
     none("Send a test message");
-    expect(screen.queryByText("A Telegram chat is told")).toBeNull();
+    expect((await row("Telegram chat")).queryByText(/^Is told since /)).toBeNull();
   });
 
   it("counts down the wait between two tests", async () => {
@@ -1848,7 +1854,7 @@ describe("alerts", () => {
     expect(sent("DELETE alerts")).toEqual([]);
     expect(dialog().getByText(/nobody is told\s+any more/)).toBeTruthy();
     fireEvent.click(dialog().getByRole("button", { name: "Remove" }));
-    await screen.findByText("No chat is set, so nobody is told.");
+    await screen.findByText("Nobody is told.", { selector: "strong" });
     expect(sent("DELETE alerts")).toHaveLength(1);
   });
 
@@ -1873,12 +1879,258 @@ describe("alerts", () => {
     await signedIn("viewer", "#/problems");
     await screen.findByText("Nobody is told about problems of shop");
     expect(screen.queryByRole("link", { name: "Set up alerts" })).toBeNull();
-    expect(screen.getByText(/an owner can set a Telegram chat in Settings/)).toBeTruthy();
+    expect(screen.getByText(/an owner can set up alerts in Settings/)).toBeTruthy();
     cleanup();
     server["GET problems"] = [{ ...watched, told: true }];
     await signedIn("viewer", "#/problems");
-    await screen.findByText(/A chat is told when a problem starts/);
+    await screen.findByText(/An alert is sent when a problem starts/);
     expect(screen.queryByText(/Nobody is told/)).toBeNull();
+  });
+
+  it.each(["viewer", "operator", "admin"] as const)(
+    "shows %s the three destinations without controls or addresses",
+    async (role) => {
+      server["GET alerts"] = { ...SET, webhook: { set: true }, email: { set: false } };
+      if (role === "admin") {
+        await signedIn(role, "#/settings");
+      } else {
+        render(<Alerts me={me(role)} />);
+      }
+      await screen.findByText("2 destinations are told");
+      if (role !== "admin") {
+        expect(sent("GET settings")).toEqual([]);
+      }
+      expect((await row("Telegram chat")).getByText(/^Is told since /)).toBeTruthy();
+      expect((await row("Webhook")).getByText("Is told")).toBeTruthy();
+      expect((await row("Email")).getByText("Not set")).toBeTruthy();
+      expect(screen.getAllByText("An owner can set this.")).toHaveLength(1);
+      for (const name of NAMES) {
+        const group = await screen.findByRole("group", { name });
+        expect(within(group).queryByRole("button")).toBeNull();
+        expect(group.querySelector("input, textarea, select, a")).toBeNull();
+      }
+    },
+  );
+
+  it.each([SET, { set: false }])(
+    "shows an owner all rows on an older server (%j)",
+    async (state) => {
+      server["GET alerts"] = state;
+      await signedIn("owner", "#/settings");
+      await screen.findByText(state.set ? "1 destination is told" : "Nobody is told");
+      const chat = await row("Telegram chat");
+      expect(chat.getByText(state.set ? /^Is told since / : "Not set")).toBeTruthy();
+      expect(chat.getByRole("button", { name: state.set ? "Replace…" : "Set up…" })).toBeTruthy();
+      for (const name of ["Webhook", "Email"] as const) {
+        const group = await row(name);
+        expect(group.getByText("Not set")).toBeTruthy();
+        expect(group.getByRole("button", { name: "Set up…" })).toBeTruthy();
+        expect(group.queryByRole("button", { name: "Remove…" })).toBeNull();
+        expect(group.queryByRole("button", { name: "Send a test message" })).toBeNull();
+      }
+      expect(screen.queryByText("An owner can set this.")).toBeNull();
+    },
+  );
+
+  it.each(["I have copied it", "Escape", "Close"])(
+    "shows a new webhook secret once and clears it on %s",
+    async (close) => {
+      const secret = "whsec_invented-for-testing";
+      server["POST alerts/webhook"] = () => {
+        server["GET alerts"] = { set: false, webhook: { set: true, since: SET.since } };
+        return { secret };
+      };
+      await signedIn("owner", "#/settings");
+      await openSetup("Webhook");
+      const address = dialog().getByLabelText("Address") as HTMLInputElement;
+      expect(address.type).toBe("url");
+      expect(address.required).toBe(true);
+      type("Address", " https://receiver.example.com/alerts ", dialog());
+      fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+      const stored = await screen.findByRole("dialog", { name: "The webhook is set" });
+      const copy = within(stored).getByLabelText("Secret") as HTMLTextAreaElement;
+      expect(copy.value).toBe(secret);
+      expect(within(stored).getByRole("button", { name: "Copy" })).toBeTruthy();
+      expect(
+        within(stored).getByText(
+          /^This secret is shown this once\. Your receiver checks every message with it/,
+        ),
+      ).toBeTruthy();
+      expect(sent("POST alerts/webhook").map(({ body }) => body)).toEqual([
+        { url: "https://receiver.example.com/alerts" },
+      ]);
+      if (close === "Escape") {
+        // The native dialog sends a cancel event when Escape is pressed.
+        fireEvent(stored, new Event("cancel", { cancelable: true }));
+      } else {
+        fireEvent.click(within(stored).getByRole("button", { name: close }));
+      }
+      expect(screen.queryByRole("dialog", { name: "The webhook is set" })).toBeNull();
+      expect(document.body.innerHTML).not.toContain(secret);
+      expect((await row("Webhook")).queryByLabelText("Secret")).toBeNull();
+      await (await row("Webhook")).findByText(/^Is told since /);
+      fireEvent.click((await row("Webhook")).getByRole("button", { name: "Replace…" }));
+      expect(
+        dialog().getByText("Saving makes a new secret. The old one stops working."),
+      ).toBeTruthy();
+      expect(dialog().queryByLabelText("Secret")).toBeNull();
+    },
+  );
+
+  const PASSWORD = " invented-password ";
+  const fillEmail = (password = PASSWORD, to = "a@example.com, b@example.com ,") => {
+    type("Server", " smtps://mail.example.com:465 ", dialog());
+    type("User", " invented-user ", dialog());
+    type("Password", password, dialog());
+    type("From", " alerts@example.com ", dialog());
+    type("To", to, dialog());
+  };
+
+  it("stores exactly the email settings, clears the password, and offers a test", async () => {
+    server["POST alerts/email"] = () => {
+      server["GET alerts"] = { set: false, email: { set: true } };
+      return {};
+    };
+    server["POST alerts/email/test"] = { sent: true };
+    await signedIn("owner", "#/settings");
+    await openSetup("Email");
+    fillEmail();
+    const password = dialog().getByLabelText("Password") as HTMLInputElement;
+    expect(password.type).toBe("password");
+    expect(password.autocomplete).toBe("off");
+    expect(password.hasAttribute("data-1p-ignore")).toBe(true);
+    expect(password.getAttribute("data-lpignore")).toBe("true");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    const stored = within(await screen.findByRole("dialog", { name: "Email is set" }));
+    expect(sent("POST alerts/email").map(({ body }) => body)).toEqual([
+      {
+        server: "smtps://mail.example.com:465",
+        user: "invented-user",
+        password: PASSWORD,
+        from: "alerts@example.com",
+        to: ["a@example.com", "b@example.com"],
+      },
+    ]);
+    expect(stored.getByText("Nothing was sent yet.")).toBeTruthy();
+    expect(stored.queryByLabelText("Password")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PASSWORD.trim());
+    expect(sent("POST alerts/email/test")).toEqual([]);
+    const test = stored.getByRole("button", { name: "Send a test message" });
+    await waitFor(() => expect(document.activeElement).toBe(test));
+    fireEvent.click(test);
+    await stored.findByText("Look for the message in the inbox.");
+    fireEvent.click(stored.getByRole("button", { name: "Done" }));
+    expect((await row("Email")).getByText("Is told")).toBeTruthy();
+    expect((await row("Email")).getByText("Look for the message in the inbox.")).toBeTruthy();
+  });
+
+  it("refuses email with a user but no password before sending", async () => {
+    await signedIn("owner", "#/settings");
+    await openSetup("Email");
+    fillEmail("");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    const problem = await dialog().findByText(
+      "Give both a user and a password, or leave both empty.",
+    );
+    const password = dialog().getByLabelText("Password");
+    expect(password.getAttribute("aria-invalid")).toBe("true");
+    expect(password.getAttribute("aria-describedby")).toBe(problem.id);
+    expect(sent("POST alerts/email")).toEqual([]);
+  });
+
+  it.each([
+    ", ,",
+    "a@example.com, b@example.com, c@example.com, d@example.com, e@example.com, f@example.com",
+  ])("refuses an email recipient count outside one to five (%s)", async (to) => {
+    await signedIn("owner", "#/settings");
+    await openSetup("Email");
+    fillEmail(PASSWORD, to);
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    const problem = await dialog().findByRole("alert");
+    expect(problem.textContent).toMatch(/one to five/);
+    const field = dialog().getByLabelText("To");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toBe(problem.id);
+    expect(sent("POST alerts/email")).toEqual([]);
+  });
+
+  it("shows the email refusal and empties the password", async () => {
+    server["POST alerts/email"] = refused(400, "That cannot be a mail server.");
+    await signedIn("owner", "#/settings");
+    await openSetup("Email");
+    fillEmail();
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    await dialog().findByText("That cannot be a mail server.");
+    expect((dialog().getByLabelText("Password") as HTMLInputElement).value).toBe("");
+    expect(dialog().getByText(/The password field was emptied/)).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain(PASSWORD.trim());
+  });
+
+  it("shows webhook test advice and the wait in the webhook row only", async () => {
+    server["GET alerts"] = { ...SET, webhook: { set: true }, email: { set: true } };
+    const advice = "Check that your receiver accepts the message.";
+    server["POST alerts/webhook/test"] = { sent: false, reason: "refused", advice };
+    await signedIn("owner", "#/settings");
+    const webhook = await row("Webhook");
+    const test = webhook.getByRole("button", { name: "Send a test message" });
+    fireEvent.click(test);
+    await webhook.findByText(advice);
+    for (const name of ["Telegram chat", "Email"] as const) {
+      expect((await row(name)).queryByText(advice)).toBeNull();
+    }
+    server["POST alerts/webhook/test"] = refused(429, "wait", { "Retry-After": "18" });
+    fireEvent.click(test);
+    await webhook.findByText(/Try again in 18 seconds/);
+    expect(test.getAttribute("aria-disabled")).toBe("true");
+    for (const name of ["Telegram chat", "Email"] as const) {
+      const group = await row(name);
+      expect(group.queryByText(/Try again/)).toBeNull();
+      expect(
+        group.getByRole("button", { name: "Send a test message" }).getAttribute("aria-disabled"),
+      ).toBe("false");
+    }
+  });
+
+  it.each([
+    ["Webhook", "alerts/webhook", "webhook", ["Telegram chat", "Email"]],
+    ["Email", "alerts/email", "email", ["Telegram chat", "Webhook"]],
+    ["Telegram chat", "alerts", "set", ["Webhook", "Email"]],
+  ] as const)(
+    "asks before removing %s and keeps the other destinations",
+    async (name, path, key, others) => {
+      const state = { ...SET, webhook: { set: true }, email: { set: true } };
+      server["GET alerts"] = state;
+      server[`DELETE ${path}`] = () => {
+        server["GET alerts"] = { ...state, [key]: key === "set" ? false : { set: false } };
+        return {};
+      };
+      await signedIn("owner", "#/settings");
+      const target = await row(name);
+      fireEvent.click(target.getByRole("button", { name: "Remove…" }));
+      expect(sent(`DELETE ${path}`)).toEqual([]);
+      expect(dialog().getByText(/The other alert settings stay as they are/)).toBeTruthy();
+      fireEvent.click(dialog().getByRole("button", { name: "Remove" }));
+      await target.findByText("Not set");
+      expect(sent(`DELETE ${path}`)).toHaveLength(1);
+      await screen.findByText("2 destinations are told");
+      for (const other of others) {
+        expect((await row(other)).getByText(/^Is told/)).toBeTruthy();
+      }
+    },
+  );
+
+  it.each([
+    [
+      "webhook",
+      "set the webhook for alerts",
+      "removed the webhook for alerts",
+      "sent a test message to the webhook",
+    ],
+    ["email", "set up email alerts", "removed email alerts", "sent an email test message"],
+  ])("has words for what was done with %s", (kind, set, removed, tested) => {
+    expect(deed("alerts_set", kind, "")).toBe(set);
+    expect(deed("alerts_removed", kind, "")).toBe(removed);
+    expect(deed("alerts_tested", kind, "")).toBe(tested);
   });
 
   it("has words for what was done with the chat", () => {
@@ -1922,7 +2174,7 @@ describe("copies in S3 storage", () => {
   it("is not in the panel of a workspace, which sends nothing", async () => {
     server["GET workspace"] = { name: "Shop workspace", environments: [] };
     await signedIn("owner", "#/settings");
-    await screen.findByText("No chat is set, so nobody is told.");
+    await screen.findByText("Nobody is told.", { selector: "strong" });
     expect(screen.queryByText("Copies in S3 storage")).toBeNull();
     expect(sent("GET copies")).toEqual([]);
   });

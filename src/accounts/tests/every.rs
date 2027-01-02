@@ -106,6 +106,12 @@ const TABLE: &[Line] = &[
     line("POST", "alerts", From(Owner, false)),
     line("DELETE", "alerts", From(Owner, false)),
     line("POST", "alerts/test", From(Owner, false)),
+    line("POST", "alerts/webhook", From(Owner, false)),
+    line("DELETE", "alerts/webhook", From(Owner, false)),
+    line("POST", "alerts/webhook/test", From(Owner, false)),
+    line("POST", "alerts/email", From(Owner, false)),
+    line("DELETE", "alerts/email", From(Owner, false)),
+    line("POST", "alerts/email/test", From(Owner, false)),
     line("GET", "copies", From(Viewer, true)),
     line("POST", "copies", From(Owner, false)),
     line("DELETE", "copies", From(Owner, false)),
@@ -268,6 +274,10 @@ impl Cast {
             ("POST", "git/look") => json!({ "address": super::git::OPEN }),
             ("POST", "apps/git") => {
                 json!({ "name": "blog", "git": { "address": super::git::OPEN } })
+            }
+            ("POST", "alerts/webhook") => json!({ "url": "https://hooks.example.com/alerts" }),
+            ("POST", "alerts/email") => {
+                json!({ "server": "smtps://mail.example.com", "user": "", "password": "", "from": "alerts@example.com", "to": ["ann@example.com"] })
             }
             ("POST", "alerts") => json!({ "token": "123456:invented-token", "chat": "-42" }),
             ("POST", "copies") => super::copies::storage(),
@@ -620,6 +630,30 @@ fn acts_with_git(stack: &Value) -> [(&'static str, String, Value); 5] {
     ]
 }
 
+/// Setting and removing what is told of problems.
+fn acts_about_alerts() -> [(&'static str, String, Value); 6] {
+    [
+        (
+            "POST",
+            "alerts".to_owned(),
+            json!({ "token": "123456:invented-token", "chat": "-42" }),
+        ),
+        ("DELETE", "alerts".to_owned(), Value::Null),
+        (
+            "POST",
+            "alerts/webhook".to_owned(),
+            json!({ "url": "https://hooks.example.com/alerts" }),
+        ),
+        ("DELETE", "alerts/webhook".to_owned(), Value::Null),
+        (
+            "POST",
+            "alerts/email".to_owned(),
+            json!({ "server": "smtps://mail.example.com", "user": "", "password": "", "from": "alerts@example.com", "to": ["ann@example.com"] }),
+        ),
+        ("DELETE", "alerts/email".to_owned(), Value::Null),
+    ]
+}
+
 #[test]
 fn an_important_act_asks_for_the_password_again_after_10_minutes() {
     let cast = Cast::new();
@@ -661,12 +695,6 @@ fn an_important_act_asks_for_the_password_again_after_10_minutes() {
             json!({ "stack": address, "name": "free.localhost" }),
         ),
         ("DELETE", "addresses/1".to_owned(), Value::Null),
-        (
-            "POST",
-            "alerts".to_owned(),
-            json!({ "token": "123456:invented-token", "chat": "-42" }),
-        ),
-        ("DELETE", "alerts".to_owned(), Value::Null),
         ("POST", "copies".to_owned(), super::copies::storage()),
         ("DELETE", "copies".to_owned(), Value::Null),
         (
@@ -705,7 +733,8 @@ fn an_important_act_asks_for_the_password_again_after_10_minutes() {
         };
         cast.world.send(method, path, Some(&owner.token), &body)
     };
-    for (method, path, body) in acts.iter().chain(&acts_with_git(&json!(stack))) {
+    let more = (acts_with_git(&json!(stack)), acts_about_alerts());
+    for (method, path, body) in acts.iter().chain(&more.0).chain(&more.1) {
         let reply = send(method, path, body);
         let needs = r#"{"needs":"confirm"}"#;
         assert_eq!(

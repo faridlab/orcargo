@@ -1,11 +1,28 @@
 //! Moments as people and databases write them.
 
+/// Month names used in English UTC dates.
+pub(crate) const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 /// Seconds since 1970 as `2026-12-25 10:00:00+00`, in UTC. PostgreSQL reads this form.
 #[must_use]
 pub fn utc(seconds: u64) -> String {
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_date(seconds);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}+00",
+        rest / 3_600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+/// The UTC year, month and day at this many seconds since 1970.
+#[must_use]
+pub(crate) fn civil_date(seconds: u64) -> (u64, u64, u64) {
     // Civil date from days, after Howard Hinnant's `civil_from_days`, for dates after 1970.
-    let z = days + 719_468;
+    let z = seconds / 86_400 + 719_468;
     let (era, day_of_era) = (z / 146_097, z % 146_097);
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -18,21 +35,13 @@ pub fn utc(seconds: u64) -> String {
         shifted_month - 9
     };
     let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}+00",
-        rest / 3_600,
-        rest / 60 % 60,
-        rest % 60
-    )
+    (year, month, day)
 }
 
 /// Seconds since 1970 of a moment such as `Feb 22 23:53:08 2027 GMT` or
 /// `Mon, 22 Feb 2027 23:53:08 GMT`, as programs write the end of a certificate.
 #[must_use]
 pub fn from_words(text: &str) -> Option<u64> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let (mut year, mut month, mut day, mut time) = (None, None, None, None);
     for word in text.split_whitespace() {
         if let Some(place) = MONTHS.iter().position(|name| *name == word) {

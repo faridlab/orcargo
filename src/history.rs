@@ -494,11 +494,7 @@ impl Attempt {
     }
 
     fn ended(&self) -> (String, String) {
-        let what = match self.kind {
-            Kind::Update => format!("update from {} to {}", self.from, self.to),
-            Kind::Rollback => format!("back from {} to {}", self.from, self.to),
-            Kind::Install => format!("first start of {}", self.to),
-        };
+        let what = change_words(self.kind, Some(&self.from), Some(&self.to));
         match self.ending {
             Some(Ending::Succeeded) => {
                 let health = match self.proven {
@@ -527,6 +523,24 @@ impl Attempt {
             Some(Ending::Failed) => Outcome::Fail,
             Some(Ending::Restored) | None => Outcome::Warn,
         }
+    }
+}
+
+/// What a version change set out to do.
+#[must_use]
+pub(crate) fn change_words(kind: Kind, from: Option<&Version>, to: Option<&Version>) -> String {
+    fn named(version: Option<&Version>) -> &dyn std::fmt::Display {
+        match version {
+            Some(version) => version,
+            None => &"an unknown version",
+        }
+    }
+
+    let to = named(to);
+    match kind {
+        Kind::Update => format!("update from {} to {to}", named(from)),
+        Kind::Rollback => format!("back from {} to {to}", named(from)),
+        Kind::Install => format!("first start of {to}"),
     }
 }
 
@@ -565,6 +579,19 @@ fn file(stack: &Stack) -> PathBuf {
     folder(stack).join("history.jsonl")
 }
 
+/// Reads the file as written, or returns empty text when there is no file.
+///
+/// # Errors
+/// When the file is there but cannot be read.
+pub(crate) fn written(stack: &Stack, machine: &dyn Machine) -> Result<String, HistoryError> {
+    let path = file(stack);
+    match machine.read(&path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(HistoryError { path, source }),
+    }
+}
+
 impl History {
     /// The hold in force.
     #[must_use]
@@ -598,12 +625,7 @@ impl History {
     /// # Errors
     /// When the file is there but cannot be read.
     pub fn read(stack: &Stack, machine: &dyn Machine) -> Result<Self, HistoryError> {
-        let path = file(stack);
-        match machine.read(&path) {
-            Ok(text) => Ok(Self::parse(&text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(HistoryError { path, source }),
-        }
+        written(stack, machine).map(|text| Self::parse(&text))
     }
 
     pub(crate) fn parse(text: &str) -> Self {

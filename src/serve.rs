@@ -71,16 +71,17 @@ pub struct Options {
 struct Apps {
     /// The time between two looks.
     every: Duration,
-    /// Where the chat that is told is kept; without accounts there is none.
+    /// Where the panel keeps its destinations.
     accounts: Option<Arc<Accounts>>,
 }
 
 impl Apps {
-    /// The chat that is told now, or nobody.
-    fn chat(&self) -> Result<Option<crate::telegram::Chat>, String> {
-        self.accounts
-            .as_ref()
-            .map_or(Ok(None), |accounts| accounts.alert_chat())
+    /// The destinations used by the panel and its apps.
+    fn destinations(&self) -> Result<crate::destinations::Destinations, String> {
+        self.accounts.as_ref().map_or_else(
+            || Ok(crate::destinations::Destinations::default()),
+            |accounts| accounts.alert_destinations(),
+        )
     }
 }
 
@@ -184,7 +185,9 @@ where
     let panel = if watch {
         let apps = apps.clone();
         // What cannot be read counts as nobody.
-        panel.telling(Box::new(move || matches!(apps.chat(), Ok(Some(_)))))
+        panel.telling(Box::new(move || {
+            apps.destinations().is_ok_and(|to| to.any())
+        }))
     } else {
         panel
     };
@@ -404,8 +407,8 @@ fn copy_until<M: Machine + Sync>(
     loop {
         let tried = catch_unwind(AssertUnwindSafe(|| {
             send_copies(own, machine, panel);
-            if let Ok(chat) = apps.chat() {
-                watcher.tell_through(chat);
+            if let Ok(destinations) = apps.destinations() {
+                watcher.tell_through(destinations);
             }
             let finding = panel_copies::finding(own, machine);
             for line in watcher.look_only_at(finding.as_ref()) {
@@ -612,9 +615,9 @@ fn look_until<M: Machine>(
             if act::removed(&ready.stack, &ready.machine) {
                 return None;
             }
-            match apps.chat() {
-                Ok(chat) => {
-                    watcher.tell_through(chat);
+            match apps.destinations() {
+                Ok(destinations) => {
+                    watcher.tell_through(destinations);
                     said = None;
                 }
                 // Who was told before stays; said once.

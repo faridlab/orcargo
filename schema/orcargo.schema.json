@@ -193,11 +193,39 @@
       "additionalProperties": false,
       "anyOf": [
         { "required": ["telegram"] },
+        { "required": ["webhook"] },
+        { "required": ["email"] },
         { "required": ["logs"], "properties": { "logs": { "required": ["webhook"] } } }
       ],
       "properties": {
         "every": { "description": "The time between two looks, at least 10s.", "$ref": "#/definitions/length" },
         "telegram": { "$ref": "#/definitions/telegram" },
+        "changes": { "description": "Tell when a change ends.", "type": "boolean", "default": true },
+        "webhook": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["url_setting", "secret_setting"],
+          "properties": {
+            "url_setting": { "type": "string" },
+            "secret_setting": { "type": "string" }
+          }
+        },
+        "email": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["server_setting", "from_setting", "to_setting"],
+          "dependencies": {
+            "user_setting": ["password_setting"],
+            "password_setting": ["user_setting"]
+          },
+          "properties": {
+            "server_setting": { "type": "string" },
+            "from_setting": { "type": "string" },
+            "to_setting": { "type": "string" },
+            "user_setting": { "type": "string" },
+            "password_setting": { "type": "string" }
+          }
+        },
         "logs": {
           "type": "object",
           "additionalProperties": false,

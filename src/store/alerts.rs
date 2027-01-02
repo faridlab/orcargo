@@ -1,5 +1,4 @@
-//! Whom the panel tells of problems in the apps it made. One row at most; the bot and the chat are
-//! in it sealed, so nothing here can show them.
+//! Sealed alert destinations of the panel, kept in one row.
 
 use rusqlite::{params, Row};
 
@@ -9,16 +8,24 @@ use crate::people::{Moment, SessionId};
 
 /// How many seconds lie between two test messages at least.
 pub(crate) const TEST_EVERY: u64 = 30;
-/// What the activity says such a change was about. Never the bot or the chat.
-const ABOUT: &str = "telegram";
 
 /// The destination as it is kept.
 #[derive(Debug)]
 pub(crate) struct Destination {
-    /// The bot and the chat, sealed.
+    /// The destinations, sealed.
     pub(crate) sealed: Vec<u8>,
     /// Since when it is this one.
     pub(crate) since: Moment,
+}
+
+/// An update to the sealed destinations.
+pub(crate) enum AlertEdit {
+    /// There was nothing to change.
+    Keep,
+    /// Remove the row.
+    Remove,
+    /// Store these sealed bytes.
+    Write(Vec<u8>),
 }
 
 const KEPT: &str = "SELECT sealed, since, tested FROM alert_destination";
@@ -46,35 +53,40 @@ impl Change<'_> {
         Ok(self.important(by, Role::Owner, now)?.asker())
     }
 
-    /// Sets the destination, in place of the one before.
-    pub(crate) fn set_alert_destination(
-        &self,
-        by: SessionId,
-        sealed: &[u8],
-        now: Moment,
-    ) -> Result<(), AccessError> {
-        let asker = self.may_set_alerts(by, now)?;
-        // When a test was last asked for stays: setting it again is no way around the wait.
-        self.run(
-            "INSERT INTO alert_destination (one, sealed, since) VALUES (1, ?1, ?2)
-             ON CONFLICT (one) DO UPDATE SET sealed = excluded.sealed, since = excluded.since",
-            params![sealed, now],
-        )?;
-        Ok(self.record(now, Some(&asker), What::AlertsSet, ABOUT)?)
-    }
-
-    /// Takes the destination away. Whether there was one.
-    pub(crate) fn remove_alert_destination(
+    /// Reads and changes the sealed destinations in this transaction.
+    ///
+    /// # Errors
+    /// When authorization or the database fails, or when the edit refuses the stored value.
+    pub(crate) fn edit_alert_destination<T, E>(
         &self,
         by: SessionId,
         now: Moment,
-    ) -> Result<bool, AccessError> {
+        about: &str,
+        what: What,
+        edit: impl FnOnce(Option<&Destination>) -> Result<(AlertEdit, T), E>,
+    ) -> Result<Result<T, E>, AccessError> {
         let asker = self.may_set_alerts(by, now)?;
-        let removed = self.run("DELETE FROM alert_destination", [])? > 0;
-        if removed {
-            self.record(now, Some(&asker), What::AlertsRemoved, ABOUT)?;
+        let kept = self.one(KEPT, [], kept)?;
+        let (update, answer) = match edit(kept.as_ref().map(|(destination, _)| destination)) {
+            Ok(update) => update,
+            Err(error) => return Ok(Err(error)),
+        };
+        match update {
+            AlertEdit::Keep => return Ok(Ok(answer)),
+            AlertEdit::Remove => {
+                self.run("DELETE FROM alert_destination", [])?;
+            }
+            AlertEdit::Write(sealed) => {
+                // Setting a destination again does not restart the shared test timer.
+                self.run(
+                    "INSERT INTO alert_destination (one, sealed, since) VALUES (1, ?1, ?2)
+                     ON CONFLICT (one) DO UPDATE SET sealed = excluded.sealed, since = excluded.since",
+                    params![sealed, now],
+                )?;
+            }
         }
-        Ok(removed)
+        self.record(now, Some(&asker), what, about)?;
+        Ok(Ok(answer))
     }
 
     /// Writes down that an owner asks for a test message now, and gives the destination to send it
@@ -86,13 +98,21 @@ impl Change<'_> {
         &self,
         by: SessionId,
         now: Moment,
+        about: &str,
     ) -> Result<Option<Destination>, AccessError> {
         let asker = self.asker(by, now)?;
         if asker.role < Role::Owner {
             return Err(AccessError::NotAllowed);
         }
-        let Some((destination, tested)) = self.one(KEPT, [], kept)? else {
-            return Ok(None);
+        let found = self.one(KEPT, [], kept)?;
+        let tested = match found.as_ref().and_then(|(_, tested)| *tested) {
+            Some(tested) => Some(tested),
+            // Removing the last destination deletes the row. Its activity still holds the test time.
+            None => self.one(
+                "SELECT at FROM activity WHERE what = 'alerts_tested' ORDER BY number DESC LIMIT 1",
+                [],
+                |row| row.get::<_, Moment>(0),
+            )?,
         };
         // A moment "later than now" is of a clock that went back, and holds nothing up.
         if let Some(tested) = tested.filter(|tested| *tested <= now) {
@@ -101,8 +121,11 @@ impl Change<'_> {
                 return Err(AccessError::Wait(TEST_EVERY.saturating_sub(waited)));
             }
         }
+        let Some((destination, _)) = found else {
+            return Ok(None);
+        };
         self.run("UPDATE alert_destination SET tested = ?1", [now])?;
-        self.record(now, Some(&asker.asker()), What::AlertsTested, ABOUT)?;
+        self.record(now, Some(&asker.asker()), What::AlertsTested, about)?;
         Ok(Some(destination))
     }
 }

@@ -35,7 +35,7 @@ ready, how the stack is doing, and brings it safely to another version.
 | `orcargo install <version>` | The first start on a new server | Yes |
 | `orcargo deploy <version>` | From a laptop: send the files of a version, and update or install on the server | Yes |
 | `orcargo deploy-key <name> <file.pub>` | On the server: print the line that lets an SSH key only look at one environment and change its version, for a CI | No |
-| `orcargo watch` | Look every minute, and tell a Telegram chat when a problem starts and when it is over; make the backups of a schedule | Sends messages, and runs your backup command when a time is set |
+| `orcargo watch` | Look every minute, and tell a Telegram chat, a webhook or email addresses when a problem starts, when it is over, and when a change ends; make the backups of a schedule | Sends messages, and runs your backup command when a time is set |
 | `orcargo stacks` | The stacks of this machine: list, add and remove them, or make an app from a Compose file | The list; a new app gets its own folder |
 | `orcargo serve` | The panel for every stack of the machine, with accounts, apps and alerts | Yes, when somebody orders it |
 | `orcargo setup-link`, `reset-password` | A one-time link for the first account, or for a new password | The accounts of the panel |
@@ -80,6 +80,7 @@ A `?` means Orcargo could not tell. It never shows that as good.
 | [![A build on the page: get the code, build, update, wait until healthy, and the new version runs](docs/images/build.png)](docs/apps.md#apps-without-a-dockerfile)<br>**A build,** step by step, also without a Dockerfile | [![The page of an app whose first version did not start: why, and the button to send new code](docs/images/refused.png)](docs/apps.md#start-from-code-in-a-folder)<br>**When it fails:** why, and what to do next |
 | [![The card of the code of an app: its Git server, and that new commits go live by themselves](docs/images/commits.png)](docs/apps.md#start-from-code-in-a-folder)<br>**New commits** go live by themselves, with a webhook at once | [![The window that goes back to an earlier version, with the choice about the data](docs/images/versions.png)](docs/apps.md#back-to-an-earlier-version)<br>**Back** to one of the last five versions, without a build |
 | [![The window for a new app from code, with the repositories of a GitHub account to choose from](docs/images/github.png)](docs/apps.md#connect-github)<br>**GitHub:** choose a repository, also a private one | [![Two services that need fixing: one whose health check fails, and one that ran out of memory, each with the last lines it wrote](docs/images/why.png)](docs/guide/browser.md)<br>**Why** a service is not well, with its last lines |
+| [![The card of the alerts in Settings: a Telegram chat and a webhook are told, email is not set](docs/images/alerts.png)](docs/guide/alerts.md)<br>**Alerts** in a chat, to a webhook or by email | |
 
 The names and numbers in these pictures are invented. It works [on a phone](docs/guide/serve.md#on-a-phone) too.
 
@@ -103,7 +104,7 @@ brew install faridlab/tap/orcargo
 ```
 
 On a server, the script compares the checksum of the program and puts it in `/usr/local/bin`, or in `~/.local/bin` when you may not
-write there. `ORCARGO_VERSION=0.21.0` before `sh` takes that version.
+write there. `ORCARGO_VERSION=0.22.0` before `sh` takes that version.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/faridlab/orcargo/main/scripts/install.sh | sh
@@ -155,7 +156,7 @@ migrate, how to start.
 | [Apps from the panel](docs/apps.md) | An app from an image, a Compose file or the catalogue: its updates, variables, backups and removal |
 | [Updates, and going back](docs/guide/updates.md) | The steps, what happens after a failure, and what your backup must get right |
 | [From a laptop to the server](docs/guide/servers.md) | `deploy`, and the first start on a new server |
-| [Alerts](docs/guide/alerts.md) | `watch` with Telegram, as a service of the system |
+| [Alerts](docs/guide/alerts.md) | `watch` with Telegram, a webhook or email, as a service of the system |
 | [The list of stacks](docs/guide/stacks.md) | `stacks`, the data folder, what to back up |
 | [In a browser](docs/guide/browser.md) | What the page can do, its key, and using it on a server |
 | [Names for stacks](docs/guide/addresses.md) | `http://shop.localhost`, and `https://shop.example.com` on a server: the gateway, certificates, taken ports, networks, and moving from a proxy of your own |

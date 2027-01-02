@@ -1,5 +1,6 @@
 //! `orcargo watch`: looks at the stack again and again, and tells when a problem starts and ends.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -8,8 +9,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::act;
+use crate::alert_webhook::NotSent;
+use crate::changes::{self, Told};
 use crate::compose;
 use crate::config::Stack;
+use crate::destinations::{DestinationError, Destinations};
 use crate::follow;
 use crate::gateway;
 use crate::history;
@@ -17,12 +21,14 @@ use crate::job::Jobs;
 use crate::lock;
 use crate::log_watch::{self, LogError, LogWatch};
 use crate::machine::Machine;
+use crate::mail::{Mail, MailNotSent};
+use crate::notice::{self, dated, AskedBy, ChangeKind, Ended, Notice, LATE};
 use crate::probe;
 use crate::report::{Finding, Outcome, Service};
 use crate::schedule::{self, State, Times};
 use crate::settings::Settings;
 use crate::status;
-use crate::telegram::{Chat, ChatError, SendError};
+use crate::telegram::SendError;
 use crate::text::ProgramText;
 use crate::time::utc;
 use crate::units::Length;
@@ -36,12 +42,12 @@ const KEEP_GOOD: u64 = 15 * 60;
 /// A service that Docker restarted this often in this time is broken, also when it runs right now.
 const RESTARTS: usize = 3;
 const RESTART_TIME: u64 = 15 * 60;
-/// A message this old says when it was written.
-const LATE: u64 = 5 * 60;
 /// Telegram takes 4,096 characters.
 const LONGEST_MESSAGE: usize = 3_500;
 /// The most lines that wait while nothing can be sent.
 const MOST_WAITING: usize = 100;
+/// How many webhook requests or emails one look sends to a destination.
+const DELIVERIES: usize = 5;
 /// The time between two looks at a stack whose settings file does not say it: an app made in the
 /// panel. The same as the settings file gives when it leaves the time out.
 pub const EVERY: Duration = Duration::from_secs(60);
@@ -55,9 +61,9 @@ pub enum WatchError {
     /// The env file cannot be read.
     #[error("{0}")]
     EnvFile(String),
-    /// The chat cannot be used.
+    /// An alert destination cannot be used.
     #[error(transparent)]
-    Chat(#[from] ChatError),
+    Destination(#[from] DestinationError),
     /// The log alert configuration, delivery or state could not be used.
     #[error("{0}")]
     Log(String),
@@ -87,6 +93,8 @@ struct Problem {
     /// Whether it was told before, while `seen` counts anew for what came after.
     #[serde(default)]
     told: bool,
+    #[serde(default)]
+    unseen: bool,
 }
 
 impl Problem {
@@ -109,6 +117,33 @@ struct Restarts {
 struct Line {
     time: u64,
     text: String,
+    #[serde(default)]
+    notice: Option<Notice>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default = "chat_pending")]
+    chat: bool,
+    #[serde(default)]
+    webhook: bool,
+    #[serde(default)]
+    email: bool,
+}
+
+fn chat_pending() -> bool {
+    true
+}
+
+impl Line {
+    fn id(&self, notice: &Notice, stack: &str, environment: &str) -> Cow<'_, str> {
+        self.id.as_deref().map_or_else(
+            || Cow::Owned(notice.id(stack, environment, self.time)),
+            Cow::Borrowed,
+        )
+    }
+
+    fn pending(&self) -> bool {
+        self.chat || self.webhook || self.email
+    }
 }
 
 /// What is remembered between two looks, also when the program stops in between.
@@ -118,6 +153,7 @@ struct Memory {
     problems: BTreeMap<String, Problem>,
     restarts: BTreeMap<String, Restarts>,
     waiting: Vec<Line>,
+    changes: Option<Told>,
     /// When the last whole look was; 0 before the first one.
     looked: u64,
     /// The times of the backups that are made by themselves.
@@ -264,7 +300,7 @@ pub fn alerts(stack: &Stack, machine: &dyn Machine) -> Alerts {
         problems: memory
             .problems
             .into_iter()
-            .filter(|(_, problem)| problem.is_told())
+            .filter(|(_, problem)| problem.is_told() && !problem.unseen)
             .map(|(label, problem)| Open {
                 label,
                 since: problem.since,
@@ -309,12 +345,44 @@ fn look_of(finding: &Finding) -> Look {
     }
 }
 
+#[derive(Debug, Error)]
+enum TestFailure {
+    #[error(transparent)]
+    Chat(SendError),
+    #[error(transparent)]
+    Webhook(NotSent),
+    #[error(transparent)]
+    Email(MailNotSent),
+    #[error(transparent)]
+    Log(LogError),
+}
+
+/// The outcome of a test message to one destination.
+#[derive(Debug)]
+pub struct TestDelivery(&'static str, Result<(), TestFailure>);
+
+impl TestDelivery {
+    /// Whether the test message arrived.
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        self.1.is_ok()
+    }
+}
+
+impl std::fmt::Display for TestDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.1 {
+            Ok(()) => write!(f, "{}: sent", self.0),
+            Err(error) => write!(f, "{}: not sent: {error}", self.0),
+        }
+    }
+}
+
 /// Watches one stack.
 pub struct Watcher<'a> {
     stack: &'a Stack,
     machine: &'a dyn Machine,
-    /// The chat that receives Telegram alerts, when one is configured.
-    chat: Option<Chat>,
+    to: Destinations,
     logs: Option<LogWatch<'a>>,
     memory: Memory,
     /// The last slow answers, and when they were given.
@@ -346,16 +414,12 @@ impl<'a> Watcher<'a> {
             .as_ref()
             .map(|logs| LogWatch::new(stack, machine, logs, &settings))
             .transpose()?;
-        let chat = config
-            .telegram
-            .as_ref()
-            .map(|telegram| Chat::new(telegram, settings))
-            .transpose()?;
+        let to = Destinations::of_stack(config, settings)?;
         let memory = remembered(stack, machine);
         Ok(Self {
             stack,
             machine,
-            chat,
+            to,
             logs,
             memory,
             slow: None,
@@ -367,13 +431,13 @@ impl<'a> Watcher<'a> {
     }
 
     /// Watches a stack whose settings file has no `watch` part: an app made in the panel. Nobody
-    /// is told until [`Watcher::tell_through`] gives a chat.
+    /// is told until [`Watcher::tell_through`] sets destinations.
     #[must_use]
     pub fn of_app(stack: &'a Stack, machine: &'a dyn Machine) -> Self {
         Self {
             stack,
             machine,
-            chat: None,
+            to: Destinations::default(),
             logs: None,
             memory: remembered(stack, machine),
             slow: None,
@@ -384,9 +448,9 @@ impl<'a> Watcher<'a> {
         }
     }
 
-    /// From now on this chat is told, or nobody.
-    pub fn tell_through(&mut self, chat: Option<Chat>) {
-        self.chat = chat;
+    /// From now on these destinations are told.
+    pub fn tell_through(&mut self, to: Destinations) {
+        self.to = to;
     }
 
     /// Also looks at the certificates of the addresses that the gateway of this data folder serves.
@@ -416,42 +480,96 @@ impl<'a> Watcher<'a> {
     ///
     /// # Errors
     /// Why it did not.
-    pub fn test(&self) -> Result<(), WatchError> {
-        if self.chat.is_none() && self.logs.is_none() {
+    pub fn test(&self) -> Result<Vec<TestDelivery>, WatchError> {
+        let log_webhook = self
+            .stack
+            .settings
+            .watch
+            .as_ref()
+            .and_then(|watch| watch.logs.as_ref())
+            .is_some_and(|logs| logs.webhook.is_some());
+        if !self.to.any() && !log_webhook {
             return Err(SendError::NoChat.into());
         }
-        if let Some(chat) = &self.chat {
-            chat.send(
+        let mut results = Vec::new();
+        let notice = Notice::Test;
+        let time = self.machine.now();
+        let stack = &self.stack.name;
+        let environment = &self.stack.environment;
+        let title = self.title();
+        if let Some(chat) = &self.to.chat {
+            let result = chat.send(self.machine, &format!("{title}\n{}", notice.line(None)));
+            results.push(TestDelivery("chat", result.map_err(TestFailure::Chat)));
+        }
+        let id = notice.new_id(stack, environment, time);
+        if let Some(receiver) = &self.to.webhook {
+            let result = receiver.send(
                 self.machine,
-                &format!("{}\nThis is a test. Alerts arrive here.", self.title()),
-            )?;
+                &id,
+                &notice.body(stack, environment, time, &id).to_string(),
+            );
+            results.push(TestDelivery(
+                "webhook",
+                result.map_err(TestFailure::Webhook),
+            ));
         }
-        if let Some(logs) = &self.logs {
-            logs.test(self.stack, self.machine)?;
+        if let Some(post) = &self.to.mail {
+            let result = post.send(
+                self.machine,
+                &Mail {
+                    title: &title,
+                    lines: &[notice.plain()],
+                    time,
+                    id: &id,
+                },
+            );
+            results.push(TestDelivery("email", result.map_err(TestFailure::Email)));
         }
-        Ok(())
+        if let Some(logs) = self.logs.as_ref().filter(|_| log_webhook) {
+            results.push(TestDelivery(
+                "log webhook",
+                logs.test(self.stack, self.machine)
+                    .map_err(TestFailure::Log),
+            ));
+        }
+        Ok(results)
     }
 
     /// Looks once, and sends what is new. The answer is what to write in the log.
     pub fn look(&mut self) -> Vec<String> {
-        if self.is_being_changed() {
-            return Vec::new();
-        }
         let before = self.memory.clone();
         let mut log = Vec::new();
-        let (mut looks, complete) = self.looks();
-        let (due, look) = self.schedule();
+        let changes = self
+            .stack
+            .settings
+            .watch
+            .as_ref()
+            .is_none_or(|watch| watch.changes);
+        if changes && before.changes.is_none() {
+            self.begin_endings(&mut log);
+        }
+        if self.is_being_changed() {
+            self.save(&before, &mut log);
+            return log;
+        }
+        let now = self.machine.now();
+        let (mut looks, complete) = self.looks(now);
+        let (due, look) = self.schedule(now);
         looks.extend(look.map(|look| (schedule::LABEL.to_owned(), look)));
         looks.extend(
             self.commits
                 .iter()
                 .map(|finding| (finding.label.clone(), look_of(finding))),
         );
-        self.compare(looks, complete);
-        self.memory.looked = self.machine.now();
-        self.tell_all(&before, &mut log);
+        if changes && before.changes.is_some() && self.find_endings(now, &mut log) {
+            // A cached look at commits may describe the version before this change.
+            looks.insert(follow::LABEL.to_owned(), Look::Between);
+        }
+        self.compare(looks, complete, now, &mut log);
+        self.memory.looked = now;
+        self.send(&before, now, &mut log);
         if let Some(logs) = &mut self.logs {
-            logs.look(self.stack, self.machine, self.chat.as_ref(), &mut log);
+            logs.look(self.stack, self.machine, self.to.chat.as_ref(), &mut log);
         }
         // Last, so that everything above saw the stack before a backup may stop it.
         if let Some(moment) = due {
@@ -494,14 +612,15 @@ impl<'a> Watcher<'a> {
         let before = self.memory.clone();
         let mut log = Vec::new();
         let looks = finding.map(|finding| (finding.label.clone(), look_of(finding)));
-        self.compare(looks.into_iter().collect(), true);
-        self.tell_all(&before, &mut log);
+        let now = self.machine.now();
+        self.compare(looks.into_iter().collect(), true, now, &mut log);
+        self.send(&before, now, &mut log);
         log
     }
 
     /// Which moment of the schedule a backup should be started for now, and how the schedule looks. Nothing when
     /// no backup is to be made by itself.
-    fn schedule(&mut self) -> (Option<u64>, Option<Look>) {
+    fn schedule(&mut self, now: u64) -> (Option<u64>, Option<Look>) {
         let times = match schedule::times(self.stack, self.machine) {
             Ok(Some(times)) => times,
             Ok(None) => {
@@ -514,7 +633,6 @@ impl<'a> Watcher<'a> {
         let Ok(history) = history::History::read(self.stack, self.machine) else {
             return (None, Some(Look::Between));
         };
-        let now = self.machine.now();
         let every = every(self.stack);
         // Set since the last look, so a time that came in between counts. After a long time without a look
         // nobody knows when it was set.
@@ -558,16 +676,16 @@ impl<'a> Watcher<'a> {
     }
 
     fn title(&self) -> String {
-        format!("{} {}", self.stack.name, self.stack.environment)
+        notice::title(&self.stack.name, &self.stack.environment)
     }
 
     /// How everything looks, and whether the services could be seen at all.
-    fn looks(&mut self) -> (BTreeMap<String, Look>, bool) {
+    fn looks(&mut self, now: u64) -> (BTreeMap<String, Look>, bool) {
         let read = probe::settings(self.stack, self.machine).ok();
         let empty = Settings::default();
         let settings = read.as_ref().unwrap_or(&empty);
         let seen = status::quick(self.stack, self.machine);
-        let slow = self.slow(settings);
+        let slow = self.slow(settings, now);
         let complete = seen.docker
             && !seen
                 .findings
@@ -585,7 +703,7 @@ impl<'a> Watcher<'a> {
             looks.insert(finding.label.clone(), look_of(finding));
         }
         if complete {
-            self.count_restarts(&seen.services);
+            self.count_restarts(&seen.services, now);
             for service in &seen.services {
                 // Several containers can belong to one service; a bad one counts.
                 let look = self.look_at(service);
@@ -650,8 +768,7 @@ impl<'a> Watcher<'a> {
         Look::Bad(detail)
     }
 
-    fn slow(&mut self, settings: &Settings) -> Vec<Finding> {
-        let now = self.machine.now();
+    fn slow(&mut self, settings: &Settings, now: u64) -> Vec<Finding> {
         if let Some((time, findings)) = &self.slow {
             let good = findings
                 .iter()
@@ -670,14 +787,13 @@ impl<'a> Watcher<'a> {
         findings
     }
 
-    fn count_restarts(&mut self, services: &[Service]) {
+    fn count_restarts(&mut self, services: &[Service], now: u64) {
         let names: Vec<&str> = services
             .iter()
             .map(|service| service.container.as_str())
             .filter(|name| !name.is_empty())
             .collect();
         let counts = compose::restarts(self.machine, &names);
-        let now = self.machine.now();
         let old = std::mem::take(&mut self.memory.restarts);
         for (name, count) in counts {
             let mut restarts = old.get(&name).cloned().unwrap_or(Restarts {
@@ -698,7 +814,13 @@ impl<'a> Watcher<'a> {
         }
     }
 
-    fn compare(&mut self, mut looks: BTreeMap<String, Look>, complete: bool) {
+    fn compare(
+        &mut self,
+        mut looks: BTreeMap<String, Look>,
+        complete: bool,
+        now: u64,
+        log: &mut Vec<String>,
+    ) {
         if complete {
             // What is not in the stack any more cannot be a problem.
             let gone: BTreeSet<String> = self.memory.problems.keys().cloned().collect();
@@ -714,7 +836,6 @@ impl<'a> Watcher<'a> {
                     .or_insert_with(|| Look::Good("no longer there".to_owned()));
             }
         }
-        let now = self.machine.now();
         for (name, look) in looks {
             match look {
                 Look::Between => {}
@@ -725,13 +846,21 @@ impl<'a> Watcher<'a> {
                         gone: 0,
                         detail: ProgramText::default(),
                         told: false,
+                        unseen: false,
                     });
                     problem.gone = 0;
+                    problem.unseen = false;
                     problem.detail = detail.as_str().into();
                     if problem.seen < SURE {
                         problem.seen += 1;
                         if problem.seen == SURE {
-                            self.tell(now, format!("🔴 {name}: {detail}"));
+                            let since = problem.since;
+                            self.tell(
+                                now,
+                                Notice::ProblemStarted { label: name, since },
+                                Some(&detail),
+                                log,
+                            );
                         }
                     }
                 }
@@ -744,13 +873,129 @@ impl<'a> Watcher<'a> {
                     if !told {
                         self.memory.problems.remove(&name);
                     } else if problem.gone >= SURE {
+                        let unseen = problem.unseen;
                         self.memory.problems.remove(&name);
-                        let time = Length(Duration::from_secs(now.saturating_sub(since)));
-                        self.tell(now, format!("🟢 {name}: over after {time}; {detail}"));
+                        if !unseen {
+                            self.tell(
+                                now,
+                                Notice::ProblemEnded {
+                                    label: name,
+                                    since,
+                                    lasted: now.saturating_sub(since),
+                                },
+                                Some(&detail),
+                                log,
+                            );
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn begin_endings(&mut self, log: &mut Vec<String>) {
+        let job = Jobs::of(self.stack)
+            .before_running()
+            .unwrap_or_else(|error| {
+                log.push(format!("cannot read jobs for alerts: {error}"));
+                0
+            });
+        if let Some(history) = self.history_for_alerts(log) {
+            self.memory.changes = Some(Told {
+                history: u64::try_from(history.len()).unwrap_or(u64::MAX),
+                job,
+            });
+        }
+    }
+
+    fn history_for_alerts(&self, log: &mut Vec<String>) -> Option<String> {
+        match history::written(self.stack, self.machine) {
+            Ok(history) => Some(history),
+            Err(error) => {
+                log.push(format!("cannot read change endings: {error}"));
+                None
+            }
+        }
+    }
+
+    fn find_endings(&mut self, now: u64, log: &mut Vec<String>) -> bool {
+        let Some(told) = self.memory.changes else {
+            return false;
+        };
+        // A finished build may have written an attempt before ending, so read the history after its job.
+        let jobs = Jobs::of(self.stack)
+            .after(told.job, 50)
+            .unwrap_or_else(|error| {
+                log.push(format!("cannot read jobs for alerts: {error}"));
+                Vec::new()
+            });
+        let Some(history) = self.history_for_alerts(log) else {
+            return false;
+        };
+        let (ended, next) = changes::since(&history, &jobs, &told, now);
+        self.memory.changes = Some(next);
+        let mut commit = false;
+        for change in ended {
+            commit |= change.asked == Some(AskedBy::Commit);
+            self.stand_in_for_problem(&change);
+            self.tell(now, Notice::ChangeEnded(change), None, log);
+        }
+        commit
+    }
+
+    fn stand_in_for_problem(&mut self, ended: &Ended) {
+        use crate::history::Ending::{Failed, Restored, Succeeded};
+        let commit = ended.asked == Some(AskedBy::Commit);
+        match (ended.change, ended.ending) {
+            (ChangeKind::Update | ChangeKind::Rollback | ChangeKind::Install, ending) => {
+                if ending == Failed {
+                    self.open_as_told(status::LAST_UPDATE, ended.finished);
+                } else {
+                    self.memory.problems.remove(status::LAST_UPDATE);
+                }
+                if ending == Succeeded {
+                    self.memory.problems.remove(status::LAST_RESTORE);
+                    if commit {
+                        self.memory.problems.remove(follow::LABEL);
+                    }
+                } else if commit {
+                    self.open_as_told(follow::LABEL, ended.finished);
+                }
+            }
+            (ChangeKind::Restore, Succeeded) => {
+                self.memory.problems.remove(status::LAST_RESTORE);
+            }
+            (ChangeKind::Restore, Failed | Restored) => {
+                self.open_as_told(status::LAST_RESTORE, ended.finished);
+            }
+            (ChangeKind::Backup, Failed) => {
+                self.open_as_told(schedule::LABEL, ended.finished);
+            }
+            (ChangeKind::Build, Failed) if commit => {
+                self.open_as_told(follow::LABEL, ended.finished);
+            }
+            _ => {}
+        }
+    }
+
+    fn open_as_told(&mut self, label: &str, since: u64) {
+        if let Some(problem) = self.memory.problems.get_mut(label) {
+            if problem.is_told() && !problem.unseen {
+                problem.gone = 0;
+                return;
+            }
+        }
+        self.memory.problems.insert(
+            label.to_owned(),
+            Problem {
+                since,
+                seen: SURE,
+                gone: 0,
+                detail: ProgramText::default(),
+                told: true,
+                unseen: true,
+            },
+        );
     }
 
     /// Something new is tried, so when it fails too that is told, although the problem from before never ended.
@@ -763,47 +1008,58 @@ impl<'a> Watcher<'a> {
         self.save(&before, log);
     }
 
-    fn tell(&mut self, time: u64, text: String) {
-        self.memory.waiting.push(Line { time, text });
+    fn tell(&mut self, time: u64, notice: Notice, detail: Option<&str>, log: &mut Vec<String>) {
+        let text = notice.line(detail);
+        let text = if let Notice::ChangeEnded(ended) = &notice {
+            dated(&text, ended.finished, time)
+        } else {
+            text
+        };
+        if !self.to.any() {
+            log.push(format!("nobody is told: {text}"));
+            return;
+        }
+        let line = Line {
+            time,
+            text,
+            id: Some(notice.new_id(&self.stack.name, &self.stack.environment, time)),
+            notice: Some(notice),
+            chat: self.to.chat.is_some(),
+            webhook: self.to.webhook.is_some(),
+            email: self.to.mail.is_some(),
+        };
+        self.memory.waiting.push(line);
         let extra = self.memory.waiting.len().saturating_sub(MOST_WAITING);
         self.memory.waiting.drain(..extra);
     }
 
-    /// Without a chat nothing waits, not even until the end of this look: a chat that is set much later would get
-    /// old news at once.
-    fn drop_untold(&mut self, log: &mut Vec<String>) {
-        if self.chat.is_none() {
-            log.extend(
-                self.memory
-                    .waiting
-                    .drain(..)
-                    .map(|line| format!("nobody is told: {}", line.text)),
-            );
-        }
-    }
-
-    fn tell_all(&mut self, before: &Memory, log: &mut Vec<String>) {
-        self.drop_untold(log);
-        // Written before sending: a crash in between sends a message twice, never not at all.
+    fn send(&mut self, before: &Memory, now: u64, log: &mut Vec<String>) {
+        self.memory.waiting.retain_mut(|line| {
+            line.chat &= self.to.chat.is_some();
+            line.webhook &= self.to.webhook.is_some() && line.notice.is_some();
+            line.email &= self.to.mail.is_some() && line.notice.is_some();
+            if !line.pending() {
+                log.push(format!("nobody is told: {}", line.text));
+            }
+            line.pending()
+        });
+        // The cursors and waiting lines go to disk together before any delivery.
         self.save(before, log);
         let before = self.memory.clone();
-        self.send(log);
+        self.send_chat(now, log);
+        self.send_webhooks(log);
+        self.send_mail(log);
+        self.memory.waiting.retain(Line::pending);
         self.save(&before, log);
     }
 
-    /// Sends what waits. What does not arrive waits for the next look.
-    fn send(&mut self, log: &mut Vec<String>) {
-        let Some(chat) = &self.chat else { return };
-        while !self.memory.waiting.is_empty() {
-            let now = self.machine.now();
+    fn send_chat(&mut self, now: u64, log: &mut Vec<String>) {
+        let Some(chat) = &self.to.chat else { return };
+        while self.memory.waiting.iter().any(|line| line.chat) {
             let mut text = self.title();
             let mut lines = 0;
-            for line in &self.memory.waiting {
-                let line = if now.saturating_sub(line.time) > LATE {
-                    format!("{} ({})", line.text, utc(line.time))
-                } else {
-                    line.text.clone()
-                };
+            for line in self.memory.waiting.iter().filter(|line| line.chat) {
+                let line = dated(&line.text, line.time, now);
                 if lines > 0 && text.chars().count() + line.chars().count() > LONGEST_MESSAGE {
                     break;
                 }
@@ -812,17 +1068,111 @@ impl<'a> Watcher<'a> {
                 lines += 1;
             }
             if let Err(error) = chat.send(self.machine, &text) {
+                let count = self.memory.waiting.iter().filter(|line| line.chat).count();
+                log.push(format!("{count} waiting, not sent: {error}"));
+                return;
+            }
+            for line in self
+                .memory
+                .waiting
+                .iter_mut()
+                .filter(|line| line.chat)
+                .take(lines)
+            {
+                line.chat = false;
+                log.push(format!("sent: {}", line.text));
+            }
+        }
+    }
+
+    fn send_webhooks(&mut self, log: &mut Vec<String>) {
+        let Some(receiver) = &self.to.webhook else {
+            return;
+        };
+        let mut count = self
+            .memory
+            .waiting
+            .iter()
+            .filter(|line| line.webhook)
+            .count();
+        let (stack, environment) = (&self.stack.name, &self.stack.environment);
+        for line in self
+            .memory
+            .waiting
+            .iter_mut()
+            .filter(|line| line.webhook)
+            .take(DELIVERIES)
+        {
+            let Some(notice) = &line.notice else { continue };
+            let id = line.id(notice, stack, environment);
+            let body = notice.body(stack, environment, line.time, &id);
+            if let Err(error) = receiver.send(self.machine, &id, &body.to_string()) {
                 log.push(format!(
-                    "{} waiting, not sent: {error}",
-                    self.memory.waiting.len()
+                    "{count} waiting for the webhook, not sent: {error}"
                 ));
                 return;
             }
+            count -= 1;
+            line.webhook = false;
+            log.push(format!(
+                "sent to the webhook: {}",
+                notice.plain_at(line.time)
+            ));
+        }
+    }
+
+    fn send_mail(&mut self, log: &mut Vec<String>) {
+        let Some(post) = &self.to.mail else { return };
+        let (stack, environment) = (&self.stack.name, &self.stack.environment);
+        let title = self.title();
+        for _ in 0..DELIVERIES {
+            let Some(start) = self.memory.waiting.iter().position(|line| line.email) else {
+                return;
+            };
+            let Some(first) = self.memory.waiting.get(start) else {
+                return;
+            };
+            let time = first.time;
+            let count = self
+                .memory
+                .waiting
+                .iter()
+                .skip(start)
+                .take_while(|line| line.time == time)
+                .count();
+            let Some(batch) = self.memory.waiting.get_mut(start..start + count) else {
+                return;
+            };
+            let notices = batch
+                .iter()
+                .filter(|line| line.email)
+                .filter_map(|line| Some((line, line.notice.as_ref()?)));
+            let lines: Vec<_> = notices
+                .clone()
+                .map(|(_, notice)| notice.plain_at(time))
+                .collect();
+            let id =
+                notice::mail_id(notices.map(|(line, notice)| line.id(notice, stack, environment)));
+            if let Err(error) = post.send(
+                self.machine,
+                &Mail {
+                    title: &title,
+                    lines: &lines,
+                    time,
+                    id: &id,
+                },
+            ) {
+                let waiting = self.memory.waiting.iter().filter(|line| line.email).count();
+                log.push(format!("{waiting} waiting for email, not sent: {error}"));
+                return;
+            }
+            for line in batch {
+                line.email = false;
+            }
             log.extend(
-                self.memory
-                    .waiting
-                    .drain(..lines)
-                    .map(|line| format!("sent: {}", line.text)),
+                lines
+                    .into_iter()
+                    .map(|line| format!("sent by email: {line}")),
             );
         }
     }

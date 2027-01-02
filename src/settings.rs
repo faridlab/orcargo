@@ -86,6 +86,16 @@ impl Settings {
         self
     }
 
+    /// Hides the values of these settings regardless of their names.
+    pub(crate) fn hide_named<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        self.2.extend(
+            names
+                .into_iter()
+                .filter_map(|name| self.0.get(name).cloned()),
+        );
+        self.3 = OnceLock::new();
+    }
+
     /// The value of one setting, for the one place that may use it: the version.
     #[must_use]
     pub(crate) fn get(&self, name: &str) -> Option<&str> {

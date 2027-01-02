@@ -27,7 +27,7 @@ function state(one: Watch): { word: string; tone: "good" | "warn" | "crit" | "ne
 export function Problems({ me, look }: { me: Me; look: Look<Watch[]> }) {
   const all = look.seen?.value;
   const owner = me.role === "owner";
-  // Watched, and no chat hears of it: a problem here is seen only by who opens this screen.
+  // Watched, and no alert is sent: a problem here is seen only by who opens this screen.
   const untold = (all ?? []).filter((one) => one.watch !== "unset" && one.told === false);
   return (
     <>
@@ -62,11 +62,11 @@ export function Problems({ me, look }: { me: Me; look: Look<Watch[]> }) {
             ) : undefined
           }
         >
-          {untold.length === 1 ? "It is" : "They are"} watched, but no chat hears of it, so a
-          problem shows only on this screen.{" "}
+          {untold.length === 1 ? "It is" : "They are"} watched, but no alert is sent, so a problem
+          shows only on this screen.{" "}
           {owner
-            ? "For apps made in this panel, set a Telegram chat in Settings."
-            : "For apps made in this panel, an owner can set a Telegram chat in Settings."}
+            ? "For apps made in this panel, set up alerts in Settings."
+            : "For apps made in this panel, an owner can set up alerts in Settings."}
         </Callout>
       ) : null}
       {all?.length === 0 ? (
@@ -102,7 +102,7 @@ export function Problems({ me, look }: { me: Me; look: Look<Watch[]> }) {
                 <p>
                   {WATCH[one.watch]}
                   {one.watch === "unset" || one.told === undefined ? null : one.told ? (
-                    " A chat is told when a problem starts and when it is over."
+                    " An alert is sent when a problem starts and when it is over."
                   ) : (
                     <strong> Nobody is told when it has a problem.</strong>
                   )}

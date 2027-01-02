@@ -1,40 +1,117 @@
-//! The addresses about whom the panel tells of problems in the apps it made. `docs/api.md` shows
-//! each one. No answer, refusal or log line here holds the token or the chat.
+//! The panel's alert settings and test messages.
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use super::api::{bad, nothing, read, session, text, Done, Request};
 use super::Accounts;
-use crate::alerts::{self, Destination};
+use crate::alert_webhook;
+use crate::alerts::{self, Destination, Email, Kept, Webhook};
+use crate::destinations::Destinations;
 use crate::http::Endpoint;
+use crate::mail::{Mail, NotAPost};
+use crate::notice::Notice;
 use crate::panel::{refuse, unknown, Refusal};
 use crate::people::Moment;
-use crate::telegram::Chat;
+use crate::store::{AlertEdit, What};
+use crate::telegram::Why;
 
 type Answer = Result<String, Refusal>;
+type Advice = (&'static str, &'static str);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Chat,
+    Webhook,
+    Email,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "telegram",
+            Self::Webhook => "webhook",
+            Self::Email => "email",
+        }
+    }
+
+    fn missing(self) -> Advice {
+        match self {
+            Self::Chat => alerts::advice(Why::NoChat),
+            Self::Webhook => alerts::NO_WEBHOOK,
+            Self::Email => alerts::NO_EMAIL,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Set {
+struct ChatInput {
     token: String,
     chat: String,
 }
 
-/// Whether somebody is told. `readable` is false when what is kept does not open with the key of
-/// this panel: nobody is told then either.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebhookInput {
+    url: String,
+}
+
 #[derive(Serialize)]
-#[serde(untagged)]
-enum State {
-    Unset {
-        set: bool,
-    },
-    Set {
-        set: bool,
-        kind: &'static str,
-        since: Moment,
-        readable: bool,
-    },
+struct SigningSecret {
+    secret: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailInput {
+    server: String,
+    user: String,
+    password: String,
+    from: String,
+    to: Vec<String>,
+}
+
+impl EmailInput {
+    fn at(self, now: Moment) -> Email {
+        Email::new(
+            self.server,
+            self.user,
+            self.password,
+            self.from,
+            self.to,
+            now,
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct Part {
+    set: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+}
+
+impl Part {
+    fn of(since: Option<u64>) -> Self {
+        Self {
+            set: since.is_some(),
+            since,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct State {
+    set: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readable: Option<bool>,
+    webhook: Part,
+    email: Part,
 }
 
 #[derive(Serialize)]
@@ -50,15 +127,17 @@ enum Tested {
     },
 }
 
-fn not_sent((reason, advice): (&'static str, &'static str)) -> Tested {
-    Tested::NotSent {
-        sent: false,
-        reason,
-        advice,
-    }
+fn test_answer(result: Result<(), Advice>) -> Answer {
+    text(&match result {
+        Ok(()) => Tested::Sent { sent: true },
+        Err((reason, advice)) => Tested::NotSent {
+            sent: false,
+            reason,
+            advice,
+        },
+    })
 }
 
-/// The database cannot be used. Its text names files, so it goes to the log and not to the page.
 fn unusable(error: &impl std::fmt::Display) -> Refusal {
     eprintln!("orcargo: {error}");
     refuse(
@@ -67,37 +146,62 @@ fn unusable(error: &impl std::fmt::Display) -> Refusal {
     )
 }
 
+fn mail_input(body: &str) -> Result<EmailInput, Refusal> {
+    read(body).map_err(|otherwise| {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+            return otherwise;
+        };
+        for (key, field) in [
+            ("server", "`server`"),
+            ("user", "the login"),
+            ("password", "the login"),
+            ("from", "`from`"),
+        ] {
+            if value.get(key).and_then(serde_json::Value::as_str).is_none() {
+                return bad(&format!("{field} must be text"));
+            }
+        }
+        if !value
+            .get("to")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|to| to.iter().all(serde_json::Value::is_string))
+        {
+            return bad(&"`to` must be a list of addresses");
+        }
+        otherwise
+    })
+}
+
 impl Accounts {
-    /// The chat that is told of problems in the apps of the panel; nothing when none is set.
+    /// The destinations of the apps and of the panel itself.
     ///
     /// # Errors
-    /// A sentence without anything secret, when the database cannot be read or what is kept does
-    /// not open.
-    pub(crate) fn alert_chat(&self) -> Result<Option<Chat>, String> {
+    /// When the database cannot be read or the destinations cannot be opened.
+    pub(crate) fn alert_destinations(&self) -> Result<Destinations, String> {
         let kept = self
             .with(|store| store.alert_destination())
             .map_err(|error| error.to_string())?;
         let Some(kept) = kept else {
-            return Ok(None);
+            return Ok(Destinations::default());
         };
-        Destination::open(&self.vault, &kept.sealed)
-            .and_then(Destination::chat)
-            .map(Some)
-            .ok_or_else(|| alerts::UNREADABLE.1.to_owned())
+        Kept::open(&self.vault, &kept.sealed, kept.since)
+            .and_then(Kept::destinations)
+            .ok_or_else(|| alerts::CANNOT_EDIT.to_owned())
     }
 
-    /// Answers the addresses about the destination of the alerts.
+    /// Answers the addresses about the alert destinations.
     pub(super) fn alerts(&self, request: &Request<'_>) -> Answer {
         match request.endpoint {
             Endpoint::Alerts => self.alert_state(),
-            Endpoint::SetAlerts => self.set_alerts(request),
-            Endpoint::RemoveAlerts => {
-                let by = session(request.caller)?;
-                nothing(request.body)?;
-                self.change(|change, now| change.remove_alert_destination(by, now))?;
-                text(&Done {})
-            }
-            Endpoint::TestAlerts => self.test_alerts(request),
+            Endpoint::SetAlerts => self.set_chat(request),
+            Endpoint::SetAlertWebhook => self.set_alert_webhook(request),
+            Endpoint::SetAlertEmail => self.set_alert_email(request),
+            Endpoint::RemoveAlerts => self.remove_alert(request, Kind::Chat),
+            Endpoint::RemoveAlertWebhook => self.remove_alert(request, Kind::Webhook),
+            Endpoint::RemoveAlertEmail => self.remove_alert(request, Kind::Email),
+            Endpoint::TestAlerts => self.test_alert(request, Kind::Chat),
+            Endpoint::TestAlertWebhook => self.test_alert(request, Kind::Webhook),
+            Endpoint::TestAlertEmail => self.test_alert(request, Kind::Email),
             _ => Err(unknown()),
         }
     }
@@ -106,49 +210,194 @@ impl Accounts {
         let kept = self
             .with(|store| store.alert_destination())
             .map_err(|error| unusable(&error))?;
-        text(&match kept {
-            None => State::Unset { set: false },
-            Some(kept) => State::Set {
-                set: true,
-                kind: "telegram",
-                since: kept.since,
-                readable: Destination::open(&self.vault, &kept.sealed).is_some(),
-            },
+        let row = kept
+            .as_ref()
+            .and_then(|kept| Kept::open(&self.vault, &kept.sealed, kept.since));
+        let unreadable = kept.is_some() && row.is_none();
+        let since = row.as_ref().and_then(Kept::chat_since).or_else(|| {
+            kept.as_ref()
+                .filter(|_| unreadable)
+                .map(|kept| kept.since.0)
+        });
+        text(&State {
+            set: since.is_some(),
+            kind: since.map(|_| Kind::Chat.name()),
+            since,
+            readable: since.map(|_| !unreadable),
+            webhook: Part::of(
+                row.as_ref()
+                    .and_then(|row| row.webhook.as_ref())
+                    .map(|webhook| webhook.since),
+            ),
+            email: Part::of(
+                row.as_ref()
+                    .and_then(|row| row.email.as_ref())
+                    .map(|email| email.since),
+            ),
         })
     }
 
-    fn set_alerts(&self, request: &Request<'_>) -> Answer {
+    fn confirm_alert_edit(
+        &self,
+        request: &Request<'_>,
+    ) -> Result<crate::people::SessionId, Refusal> {
         let by = session(request.caller)?;
-        // Before what was sent is looked at: who may not, or has to give the password, learns nothing.
         self.change(|change, now| change.may_set_alerts(by, now).map(drop))?;
-        let Set { token, chat } = read(request.body)?;
-        let destination = Destination::parse(&token, &chat).map_err(|why| bad(&why))?;
-        let sealed = destination
-            .seal(&self.vault)
-            .map_err(|error| unusable(&error))?;
-        // Asked again where it is kept: the role or the session can have gone meanwhile.
-        self.change(|change, now| change.set_alert_destination(by, &sealed, now))?;
+        Ok(by)
+    }
+
+    fn set_chat(&self, request: &Request<'_>) -> Answer {
+        let by = self.confirm_alert_edit(request)?;
+        let input: ChatInput = read(request.body)?;
+        let chat = Destination::parse(&input.token, &input.chat).map_err(|error| bad(&error))?;
+        self.edit_alert(by, Kind::Chat, What::AlertsSet, |row, now| {
+            row.set_chat(chat, now);
+            Ok((true, ()))
+        })?;
         text(&Done {})
     }
 
-    fn test_alerts(&self, request: &Request<'_>) -> Answer {
+    fn set_alert_webhook(&self, request: &Request<'_>) -> Answer {
+        let by = self.confirm_alert_edit(request)?;
+        let answer = self.edit_alert(by, Kind::Webhook, What::AlertsSet, |row, now| {
+            let input: WebhookInput =
+                read(request.body).map_err(|_| bad(&"give a webhook address in `url`"))?;
+            if !alert_webhook::public_only(&input.url) {
+                return Err(bad(&"the webhook address must start with https:// and not lead to this machine or a private network"));
+            }
+            let secret = alert_webhook::new_secret().map_err(|error| unusable(&error))?;
+            row.webhook = Some(Webhook::new(input.url, secret.clone(), now));
+            Ok((true, SigningSecret { secret }))
+        })?;
+        text(&answer)
+    }
+
+    fn set_alert_email(&self, request: &Request<'_>) -> Answer {
+        let by = self.confirm_alert_edit(request)?;
+        self.edit_alert(by, Kind::Email, What::AlertsSet, |row, now| {
+            let email = mail_input(request.body)?.at(now);
+            email.post().map_err(|error| {
+                let field = match error {
+                    NotAPost::Server => "`server`",
+                    NotAPost::Login => "the login",
+                    NotAPost::From => "`from`",
+                    NotAPost::To => "`to`",
+                };
+                bad(&format!("{field}: {error}"))
+            })?;
+            row.email = Some(email);
+            Ok((true, ()))
+        })?;
+        text(&Done {})
+    }
+
+    fn remove_alert(&self, request: &Request<'_>, kind: Kind) -> Answer {
+        let by = self.confirm_alert_edit(request)?;
+        self.edit_alert(by, kind, What::AlertsRemoved, |row, _| {
+            nothing(request.body)?;
+            let removed = match kind {
+                Kind::Chat => row.remove_chat(),
+                Kind::Webhook => row.webhook.take().is_some(),
+                Kind::Email => row.email.take().is_some(),
+            };
+            Ok((removed, ()))
+        })?;
+        text(&Done {})
+    }
+
+    fn edit_alert<T>(
+        &self,
+        by: crate::people::SessionId,
+        kind: Kind,
+        what: What,
+        edit: impl FnOnce(&mut Kept, Moment) -> Result<(bool, T), Refusal>,
+    ) -> Result<T, Refusal> {
+        self.change(|change, now| {
+            change.edit_alert_destination(by, now, kind.name(), what, |kept| {
+                let (mut row, repair) = match kept {
+                    Some(kept) => match Kept::open(&self.vault, &kept.sealed, kept.since) {
+                        Some(row) => (row, false),
+                        None if kind == Kind::Chat => (Kept::default(), true),
+                        None => return Err(refuse(StatusCode::CONFLICT, alerts::CANNOT_EDIT)),
+                    },
+                    None => (Kept::default(), false),
+                };
+                let (changed, answer) = edit(&mut row, now)?;
+                let update = if !changed && !repair {
+                    AlertEdit::Keep
+                } else if row.any() {
+                    AlertEdit::Write(row.seal(&self.vault).map_err(|error| unusable(&error))?)
+                } else {
+                    AlertEdit::Remove
+                };
+                Ok((update, answer))
+            })
+        })?
+    }
+
+    fn test_alert(&self, request: &Request<'_>, kind: Kind) -> Answer {
         let by = session(request.caller)?;
         nothing(request.body)?;
-        let kept = self.change(|change, now| change.begin_alert_test(by, now))?;
+        let kept = self.change(|change, now| change.begin_alert_test(by, now, kind.name()))?;
         let Some(kept) = kept else {
-            return text(&not_sent(alerts::advice(crate::telegram::Why::NoChat)));
+            return test_answer(Err(kind.missing()));
         };
-        let chat = Destination::open(&self.vault, &kept.sealed).and_then(Destination::chat);
-        let Some(chat) = chat else {
-            return text(&not_sent(alerts::UNREADABLE));
+        let Some(to) =
+            Kept::open(&self.vault, &kept.sealed, kept.since).and_then(Kept::destinations)
+        else {
+            return test_answer(Err(if kind == Kind::Chat {
+                alerts::UNREADABLE
+            } else {
+                alerts::UNREADABLE_DESTINATIONS
+            }));
         };
-        text(&match chat.send(self.messenger.as_ref(), alerts::TEST) {
-            Ok(()) => Tested::Sent { sent: true },
-            Err(error) => {
-                // The chat took the token out of this text. The page gets none of it.
-                eprintln!("orcargo: the test message of the alerts was not sent: {error}");
-                not_sent(alerts::advice(error.why()))
+        test_answer(self.send_alert_test(&to, kind))
+    }
+
+    fn send_alert_test(&self, to: &Destinations, kind: Kind) -> Result<(), Advice> {
+        let machine = self.messenger.as_ref();
+        match kind {
+            Kind::Chat => to
+                .chat
+                .as_ref()
+                .ok_or_else(|| kind.missing())?
+                .send(machine, alerts::TEST)
+                .map_err(|error| {
+                    eprintln!("orcargo: the test message of the alerts was not sent: {error}");
+                    alerts::advice(error.why())
+                }),
+            Kind::Webhook => {
+                let receiver = to.webhook.as_ref().ok_or_else(|| kind.missing())?;
+                let time = machine.now();
+                let notice = Notice::Test;
+                let id = notice.new_id("orcargo", "panel", time);
+                let body = notice.body("orcargo", "panel", time, &id);
+                receiver
+                    .send(machine, &id, &body.to_string())
+                    .map_err(|error| {
+                        eprintln!("orcargo: the webhook test was not sent: {error}");
+                        alerts::webhook_advice(&error)
+                    })
             }
-        })
+            Kind::Email => {
+                let post = to.mail.as_ref().ok_or_else(|| kind.missing())?;
+                let time = machine.now();
+                let id = Notice::Test.new_id("orcargo", "panel", time);
+                let lines: Vec<_> = alerts::TEST.lines().skip(1).map(str::to_owned).collect();
+                post.send(
+                    machine,
+                    &Mail {
+                        title: "Orcargo",
+                        lines: &lines,
+                        time,
+                        id: &id,
+                    },
+                )
+                .map_err(|error| {
+                    eprintln!("orcargo: the email test was not sent: {error}");
+                    alerts::email_advice(&error)
+                })
+            }
+        }
     }
 }

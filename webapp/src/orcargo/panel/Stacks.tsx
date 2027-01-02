@@ -151,7 +151,7 @@ export function Stacks({
             }
           >
             Nothing runs until you start it. An app that is not started counts as a problem after
-            about two minutes, and it is told to the alert chat if one is set.
+            about two minutes, and it is sent to the alert destinations that are set.
             {created.kind === "image" && !created.can_update
               ? " This app stays at the image it was made with: no update will be offered for it."
               : ""}
