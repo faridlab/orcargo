@@ -355,8 +355,24 @@ fn without_escapes(text: &str) -> String {
 /// # Errors
 /// Why the file cannot be read.
 pub fn settings(stack: &Stack, machine: &dyn Machine) -> Result<Settings, String> {
-    read_settings(stack, machine)
-        .map(|settings| settings.with_version_in(stack.settings.version_setting.as_deref()))
+    let mut settings =
+        read_settings(stack, machine)?.with_version_in(stack.settings.version_setting.as_deref());
+    if let Some(watch) = &stack.settings.watch {
+        let webhook = watch.webhook.as_ref();
+        let email = watch.email.as_ref();
+        let telegram = watch.telegram.as_ref();
+        settings.hide_named(
+            [
+                webhook.map(|webhook| webhook.url_setting.as_str()),
+                webhook.map(|webhook| webhook.secret_setting.as_str()),
+                email.and_then(|email| email.password_setting.as_deref()),
+                telegram.map(|telegram| telegram.token_setting.as_str()),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    Ok(settings)
 }
 
 fn read_settings(stack: &Stack, machine: &dyn Machine) -> Result<Settings, String> {

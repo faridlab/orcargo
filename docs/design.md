@@ -279,7 +279,12 @@ it ends, not one every minute.
 
 A problem counts when two looks in a row see it, and is over in the same way. During an update it is silent. What cannot
 be sent waits in a file, so an outage of the network hides nothing; after a crash a message can come twice, never not at all.
-The bot's token goes to `curl` as input, because everyone on a machine can read the arguments of a program.
+The chat, signed webhook and email each have a waiting flag. A destination that fails stops for that look.
+Their settings go to `curl` on standard input.
+
+The watcher reads finished changes using a byte cursor in the history and a job-number cursor for failed builds.
+It saves the cursors with the waiting lines before it sends. A change line stands in for the problem line
+about that event, so a bad update or a later recovery is told once.
 
 **New commits go live through the same way as any other version.** `serve` asks with `git ls-remote` in a container like the one that fetches, at the end
 of a look, so that a slow server holds up no alert. A new commit becomes a build of its own program, as one from the page. The commit is written into
@@ -324,7 +329,7 @@ over the live data:
 - **What is fetched arrives apart** and is moved to its place whole. What is there already stays.
 - **The image is fixed by its digest,** because it gets the key, the passphrase and every backup.
 - **A panel has one storage,** and `serve` sends a backup of the panel there once a day. A catalogue app without a storage of its own uses it
-  too. One that failed is tried again each hour, and a problem goes to the chat of the panel.
+  too. One that failed is tried again each hour, and a problem goes to the destinations of the panel.
 - **One passphrase opens everything there.** The backup of the panel is sealed with the passphrase of the storage, so a person has one to keep.
   It is written into the data folder just before it is sent, and removed after.
 - **The storage is a private file and not a row in the database:** Docker reads it as a file, and `orcargo copies` in a terminal, which opens
@@ -580,8 +585,8 @@ A build is written down the same way. The order names a version, and the code is
 - **`problems` reads what the watching program wrote down** and asks Docker nothing. It says `on`, `behind`, `paused` (a change
   runs), `off` (nobody watches, so nothing is known) or `unset`. Only what is watched has problems in it.
 - **An app made in the panel is watched because it is one,** not because of a `watch` part in its generated files: those
-  files stay as the app's source made them, and an app made before this rule is watched too. Its chat is one row of the
-  database, sealed, that an owner sets on the page; the thread that watches reads it before every look. Without a chat the
+  files stay as the app's source made them, and an app made before this rule is watched too. Its destinations are kept in one sealed row of the
+  database. An owner sets them on the page, and the thread that watches reads them before every look. With no destination the
   app is watched all the same and `problems` says `"told": false`. A stack that was added in the terminal uses only the
   `watch` part of its own file.
 - **`SIGTERM` and `SIGINT` end it.** A change is a program of its own in its own process group and goes on. A message that was not

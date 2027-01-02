@@ -431,7 +431,7 @@ Newest first, 50 at a time. `next` is what to ask for the older ones with `?befo
 stacks whose files cannot be read. `by` says who: a person, a key and its person, the user of a terminal (with `key` when it was a [deploy key](guide/servers.md#a-key-that-may-only-change-the-version)), `{"kind":"web_key"}`,
 `{"kind":"schedule"}` for a backup at the times that were set, `{"kind":"commit"}` for a new commit that went live by itself, or `null` for somebody unknown. An entry is one of three, told apart by `source`:
 
-- `panel`: signing in, and changes to people, keys, the list, the chat of the alerts and the storage for copies. `what` is a word such as `invited`; `person` is the person of
+- `panel`: signing in, and changes to people, keys, the list, the alert destinations and the storage for copies. `what` is a word such as `invited`; `person` is the person of
   a key, else empty. Only admins and owners get those about people. `taken_back` is the terminal shutting everybody out.
 - `version`: an update, rollback or first start, from the history of a stack. `finished` and `ending` are `null` when it was
   interrupted or runs; `job` is the change of the page that did it, else `null`. `proven` tells whether something
@@ -1133,28 +1133,40 @@ Answers the job's question using its current question number.
 
 ## Alerts for apps made in the panel
 
-`serve` watches every app that was made in the panel, and tells one Telegram chat when a problem starts and when it is over.
-A stack that was added in the terminal keeps the `watch` part of its own settings file and never uses this chat.
-The token and the chat are sealed in the database. No address gives them back, and the activity names neither.
+`serve` watches every app made in the panel and tells the destinations set here: a Telegram chat, a signed webhook or
+email. A stack added in the terminal uses the `watch` part of its own settings. The values are sealed in the database.
+Only the request that creates a webhook returns its signing secret.
 
 ### `GET alerts`
 
-For everybody, also a key. `readable` is `false` when what is kept does not open with the key of this panel; nobody is told
-then, and setting it again repairs it.
+For everybody, also a key. The top-level fields describe the chat. Each of `webhook` and `email` has a `set` flag and
+a `since` time when set. When the row cannot be opened, `readable` is false and the other destinations are shown as unset.
 
 ```json answer
-{ "set": false }
+{ "set": false, "webhook": { "set": false }, "email": { "set": false } }
 ```
 
 ```json answer
-{ "set": true, "kind": "telegram", "since": 1800000000, "readable": true }
+{ "set": true, "kind": "telegram", "since": 1800000000, "readable": true, "webhook": { "set": false }, "email": { "set": false } }
+```
+
+```json answer
+{ "set": true, "kind": "telegram", "since": 1800000000, "readable": true, "webhook": { "set": true, "since": 1800000500 }, "email": { "set": false } }
+```
+
+```json answer
+{ "set": false, "webhook": { "set": true, "since": 1800000500 }, "email": { "set": false } }
+```
+
+```json answer
+{ "set": true, "kind": "telegram", "since": 1800000000, "readable": false, "webhook": { "set": false }, "email": { "set": false } }
 ```
 
 ### `POST alerts`
 
-For an owner who gave the password a short while ago. It takes the place of what was set before. `token` is what BotFather
-showed; `chat` is the number of the chat as text, with its minus sign for a group, or the name of a public channel with its
-`@`. `400` says which of the two cannot be right, without repeating it. Nothing is sent: test it after.
+For an owner who gave the password a short while ago. Sets or replaces the chat. Give the bot token and the chat number
+as text, with its minus sign for a group, or a public channel name beginning with `@`. A `400` names the invalid field.
+When a stored row cannot be opened, setting the chat replaces it.
 
 ```json request
 { "token": "123456:invented-token", "chat": "-1001234567890" }
@@ -1166,25 +1178,97 @@ showed; `chat` is the number of the chat as text, with its minus sign for a grou
 
 ### `POST alerts/test`
 
-For an owner. It sends one message to the chat, at most once in 30 seconds: sooner gives `429` with `Retry-After`. The answer
-is `200` also when the message did not arrive. `reason` is then one of `not_set`, `unreadable`, `wrong_token`, `wrong_chat`,
-`not_started`, `blocked`, `not_a_member`, `moved`, `too_many`, `no_network`, `no_curl` and `other`, and `advice` says in a
-sentence or two what to do next. Neither holds what Telegram answered; that is in the log of the panel, without the token.
+For an owner. It sends one message to the chat. Tests share a 30-second wait.
+A request during the wait gives `429` with `Retry-After`. A test that could not send answers `200` with a reason and advice.
+The reasons are `not_set`, `unreadable`, `wrong_token`, `wrong_chat`, `not_started`, `blocked`, `not_a_member`,
+`moved`, `too_many`, `no_network`, `no_curl` and `other`. The log holds the chat failure with its secrets removed.
 
 ```json answer
 { "sent": true }
 ```
 
 ```json answer
-{ "sent": false, "reason": "wrong_chat", "advice": "what to do next" }
+{ "sent": false, "reason": "wrong_chat", "advice": "Check the chat number." }
 ```
 
 ### `DELETE alerts`
 
-For an owner who gave the password a short while ago. The apps are watched on, and nobody is told.
+For an owner who gave the password a short while ago. Removes the chat. If the row cannot be opened, removes the row.
 
 ```json answer
 {}
+```
+
+### `POST alerts/webhook`
+
+For an owner who gave the password a short while ago. Sets or replaces the HTTPS receiver and creates a new signing
+secret. Keep the secret from this answer for the receiver. An address that cannot be used gives `400`. An unreadable
+stored row gives `409` and asks the owner to set or remove the chat first.
+
+```json request
+{ "url": "https://hooks.example.com/alerts" }
+```
+
+```json answer
+{ "secret": "whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==" }
+```
+
+### `DELETE alerts/webhook`
+
+For an owner who gave the password a short while ago. Removes the webhook. An unreadable stored row gives `409`.
+
+```json answer
+{}
+```
+
+### `POST alerts/webhook/test`
+
+For an owner. Sends a signed test, with the same wait and answer shape as `POST alerts/test`. The reasons are
+`not_set`, `unreadable`, `refused`, `redirected`, `no_network`, `no_curl` and `other`.
+
+```json answer
+{ "sent": true }
+```
+
+```json answer
+{ "sent": false, "reason": "redirected", "advice": "Set the address that accepts the webhook directly." }
+```
+
+### `POST alerts/email`
+
+For an owner who gave the password a short while ago. Sets or replaces the mail server and addresses. Give both
+`user` and `password`, or leave both empty. Give one to five recipients. A `400` names the invalid field.
+An unreadable stored row gives `409`, as it does for webhook edits:
+
+> The stored destinations cannot be opened with the key of this panel. Set the chat again, or remove it, first.
+
+```json request
+{ "server": "smtps://mail.example.com", "user": "", "password": "", "from": "alerts@example.com", "to": ["ann@example.com"] }
+```
+
+```json answer
+{}
+```
+
+### `DELETE alerts/email`
+
+For an owner who gave the password a short while ago. Removes the email destination. An unreadable stored row gives `409`.
+
+```json answer
+{}
+```
+
+### `POST alerts/email/test`
+
+For an owner. Sends a test email, with the same wait and answer shape as `POST alerts/test`. The reasons are
+`not_set`, `unreadable`, `wrong_login`, `no_tls`, `refused`, `no_network`, `no_curl`, `no_smtp` and `other`.
+
+```json answer
+{ "sent": true }
+```
+
+```json answer
+{ "sent": false, "reason": "wrong_login", "advice": "Check the mail server user and password." }
 ```
 
 ## Copies in S3 storage
@@ -1448,7 +1532,7 @@ When no stack of the page can be used, Docker cannot be asked from the panel, an
 `"removed": true` once its containers were removed in the panel; then `problems` leaves it out.
 
 Each entry of `problems` that is watched has `told`: whether somebody is told when it has a problem. An app made in the
-panel is watched without a `watch` part, and has `"told": false` until `POST alerts` sets a chat. A stack that is not to be
+panel is watched without a `watch` part, and has `"told": false` until an owner sets an alert destination. A stack that is not to be
 watched has `"watch": "unset"` and no `told`.
 
 `GET stacks/<id>/services`, for an admin, lists the services of the Compose file with the ports it names, to choose from:

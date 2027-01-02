@@ -207,6 +207,9 @@ const answers = {
   }] },
   "GET github/1/repositories": { installed: true, more: false, repositories: [["blog", true, 20 * MINUTE], ["shop", true, 5 * HOUR], ["website", false, 3 * DAY]]
     .map(([name, hidden, ago], id) => ({ id: id + 1, name: `example-team/${name}`, private: hidden, branch: "main", pushed: now - ago })) },
+  "GET settings": { authenticator_required: true, would_stop: { people: 0, keys: 0 } },
+  "GET alerts": { set: true, kind: "telegram", since: now - 40 * DAY, readable: true, webhook: { set: true, since: now - 12 * DAY }, email: { set: false } },
+  "GET copies": { set: true, sent: now - ofShop, sending: false, problem: null },
   "GET addresses": {
     format: 1, seen_seconds_ago: 4, gateway: { state: "running", port: 80, https_port: 443, public: true, current: true }, notes: [],
     addresses: [[1, "shop.example.com", "web"], [3, "blog.example.com", "web"]].map(([stack, name, to], id) => ({
@@ -468,6 +471,12 @@ const pictures = {
     path: "stacks/6", height: 860, apps: [site], before: async () => {
       await see("New commits go live by themselves.");
       await run('[...document.querySelectorAll("main h2")].find((one) => one.innerText === "Code").scrollIntoView(); scrollBy(0, -40)');
+    },
+  },
+  alerts: {
+    path: "settings", height: 620, before: async () => {
+      await see("2 destinations are told");
+      await run('[...document.querySelectorAll("main h2")].find((one) => one.innerText === "Alerts").scrollIntoView(); scrollBy(0, -40)');
     },
   },
   activity: { path: "activity", height: 860, before: () => see("Scheduled backup") },

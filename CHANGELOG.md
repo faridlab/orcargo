@@ -5,6 +5,12 @@ break something, and says so here.
 
 ## [Unreleased]
 
+**New:**
+
+- Alerts can go to a signed webhook and email as well as a chat. The watcher tells when an update, rollback, first start or
+  restore ends, and when a backup or build fails. Set `watch.changes: false` to keep problem alerts without change messages.
+  See [alerts](docs/guide/alerts.md).
+
 ## [0.21.0] - 2027-01-02
 
 Choose the code of an app from a list of your GitHub repositories, and read why a service is not well.

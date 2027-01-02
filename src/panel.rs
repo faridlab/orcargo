@@ -288,8 +288,8 @@ pub struct Panel<M> {
     data: Option<PathBuf>,
     /// The names of the stacks of the list; nothing for a page of folders.
     addresses: Option<Box<dyn AddressBook>>,
-    /// Set when this panel watches the apps made in it: whether it has a chat to tell of their
-    /// problems.
+    /// Set when this panel watches the apps made in it: whether it has a destination to tell
+    /// about their problems.
     tells: Option<Tells>,
     /// The last look at what uses the disk of the machine.
     disk: disk::Kept,

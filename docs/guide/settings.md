@@ -126,4 +126,8 @@ Sizes are written like `500MB` or `10GB`, times like `30s`, `5m`, `26h` or `7d`.
 | `routes.service` | The service of the Compose file that takes the visitors | Required in a route |
 | `routes.port` | The port inside its containers; it need not be published | Required in a route |
 | `watch.every` | The time between two looks, at least `10s` | `1m` |
-| `watch.telegram.token_setting`, `watch.telegram.chat_setting` | The names of the settings that hold the bot and the chat of your [alerts](alerts.md) | Required in `watch` |
+| `watch.changes` | Tell when an update, rollback, first start, restore, failed backup or failed build ends | `true` |
+| `watch.telegram.token_setting`, `watch.telegram.chat_setting` | The names of the settings that hold the bot and the chat of your [alerts](alerts.md) | No chat |
+| `watch.webhook.url_setting`, `watch.webhook.secret_setting` | The names of the settings that hold the receiver URL and signing secret | No alert webhook |
+| `watch.email.server_setting`, `watch.email.from_setting`, `watch.email.to_setting` | The names of the settings that hold the SMTP server, sender and one to five comma-separated recipients | No email |
+| `watch.email.user_setting`, `watch.email.password_setting` | The names of the settings that hold the login name and password. Set both or neither. | No SMTP login |

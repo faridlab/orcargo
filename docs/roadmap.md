@@ -282,7 +282,7 @@ The rest of daily work moved to 0.22.0, so that these did not wait for it.
 ## 0.22.0: daily work
 
 - [ ] **8.1** Named tasks of an app, such as clearing a cache, from the terminal and the page; also at fixed times. `core`
-- [ ] **8.2** Alerts by webhook and email, beside Telegram; a message when a change ends. `core`
+- [x] **8.2** Alerts by signed webhook and email, beside Telegram, and a message when a change ends. `core` `page`
   *A webhook exists since 0.7.0, for errors in logs only.*
 - [ ] **8.4** Logs of a longer time and of all services together, and saving them. `server`
   *`orcargo logs` shows all services together since 0.9.0. The logs of replaced containers are not kept yet.*

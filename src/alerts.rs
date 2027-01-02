@@ -1,4 +1,4 @@
-//! Whom the panel tells of problems in the apps it made: one bot of Telegram and one chat.
+//! Whom the panel tells of problems in the apps it made.
 //!
 //! This module does no work on files or the network. [`crate::store`] keeps the sealed value, and
 //! [`crate::accounts`] answers the addresses about it.
@@ -8,6 +8,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::alert_webhook::{self, NotSent, Receiver};
+use crate::destinations::Destinations;
+use crate::mail::{MailNotSent, NotAPost, Post};
+use crate::people::Moment;
 use crate::secret::{Place, SealError, Secret, Vault};
 use crate::telegram::{self, Chat, Why};
 
@@ -34,7 +38,6 @@ pub(crate) enum NotADestination {
 }
 
 /// The bot and the chat. Neither is ever shown.
-#[derive(Deserialize, Serialize)]
 pub(crate) struct Destination {
     token: String,
     chat: String,
@@ -48,6 +51,9 @@ impl fmt::Debug for Destination {
 
 impl Destination {
     /// Reads what a person typed, once. Spaces around either are of the copying.
+    ///
+    /// # Errors
+    /// When the bot token or chat cannot be used.
     pub(crate) fn parse(token: &str, chat: &str) -> Result<Self, NotADestination> {
         let (token, chat) = (token.trim(), chat.trim());
         let number = token.split_once(':').map_or("", |(number, _)| number);
@@ -69,26 +75,238 @@ impl Destination {
             chat: chat.to_owned(),
         })
     }
+}
 
-    /// Sealed, to keep it.
+/// All destinations as written inside the sealed row.
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Kept {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The signed receiver, when set.
+    pub(crate) webhook: Option<Webhook>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The mail destination, when set.
+    pub(crate) email: Option<Email>,
+}
+
+/// The signed receiver and when it was set.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Webhook {
+    url: String,
+    secret: String,
+    /// When this destination was set.
+    pub(crate) since: u64,
+}
+
+/// The mail settings and when they were set.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Email {
+    server: String,
+    user: String,
+    password: String,
+    from: String,
+    to: Vec<String>,
+    /// When this destination was set.
+    pub(crate) since: u64,
+}
+
+macro_rules! hidden_debug {
+    ($($kind:ident),+ $(,)?) => {$(
+        impl fmt::Debug for $kind {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($kind), "([hidden])"))
+            }
+        }
+    )+}
+}
+hidden_debug!(Kept, Webhook, Email);
+
+impl Webhook {
+    /// Holds the address and signing secret before sealing.
+    #[must_use]
+    pub(crate) fn new(url: String, secret: String, since: Moment) -> Self {
+        Self {
+            url,
+            secret,
+            since: since.0,
+        }
+    }
+
+    /// Checks the address and signing secret before use.
+    ///
+    /// # Errors
+    /// When the address or secret cannot be used.
+    pub(crate) fn receiver(&self) -> Result<Receiver, alert_webhook::NotAReceiver> {
+        Receiver::new(&self.url, &self.secret, alert_webhook::public_only)
+    }
+}
+
+impl Email {
+    /// Holds the mail settings before sealing.
+    #[must_use]
+    pub(crate) fn new(
+        server: String,
+        user: String,
+        password: String,
+        from: String,
+        to: Vec<String>,
+        since: Moment,
+    ) -> Self {
+        Self {
+            server,
+            user,
+            password,
+            from,
+            to,
+            since: since.0,
+        }
+    }
+
+    /// Checks the mail settings before use.
+    ///
+    /// # Errors
+    /// When a setting cannot be used.
+    pub(crate) fn post(&self) -> Result<Post, NotAPost> {
+        let to: Vec<_> = self.to.iter().map(String::as_str).collect();
+        let user = (!self.user.is_empty()).then_some(self.user.as_str());
+        let password = (!self.password.is_empty()).then_some(self.password.as_str());
+        Post::new(&self.server, user, password, &self.from, &to)
+    }
+}
+
+impl Kept {
+    /// Opens and checks every destination before using any of them.
+    #[must_use]
+    pub(crate) fn open(vault: &Vault, sealed: &[u8], since: Moment) -> Option<Self> {
+        let packed = vault.open(PLACE, sealed).ok()?;
+        let mut row: Self = serde_json::from_slice(packed.expose()).ok()?;
+        match (&row.token, &row.chat) {
+            (Some(token), Some(chat)) => {
+                let checked = Destination::parse(token, chat).ok()?;
+                let since = Moment(row.since.unwrap_or(since.0));
+                row.set_chat(checked, since);
+            }
+            (None, None) => row.since = None,
+            _ => return None,
+        }
+        if let Some(webhook) = &row.webhook {
+            webhook.receiver().ok()?;
+        }
+        if let Some(email) = &row.email {
+            email.post().ok()?;
+        }
+        Some(row)
+    }
+
+    /// Seals the destinations for storage.
+    ///
+    /// # Errors
+    /// When the destinations cannot be encoded or sealed.
     pub(crate) fn seal(&self, vault: &Vault) -> Result<Vec<u8>, SealError> {
-        // A struct of two texts is always written.
         let packed = serde_json::to_vec(self).map_err(|_| SealError::Seal)?;
         vault.seal(PLACE, &Secret::from(packed))
     }
 
-    /// What was kept; nothing when it does not open with this key, or is not a destination.
-    pub(crate) fn open(vault: &Vault, sealed: &[u8]) -> Option<Self> {
-        let packed = vault.open(PLACE, sealed).ok()?;
-        let kept: Self = serde_json::from_slice(packed.expose()).ok()?;
-        // Checked again: what is kept becomes a part of an address.
-        Self::parse(&kept.token, &kept.chat).ok()
+    /// Replaces the chat and records its own time.
+    pub(crate) fn set_chat(&mut self, chat: Destination, since: Moment) {
+        self.token = Some(chat.token);
+        self.chat = Some(chat.chat);
+        self.since = Some(since.0);
     }
 
-    /// The chat, to send to.
-    pub(crate) fn chat(self) -> Option<Chat> {
-        Chat::direct(self.token, self.chat)
+    /// Removes the chat and says whether there was one.
+    pub(crate) fn remove_chat(&mut self) -> bool {
+        self.chat = None;
+        self.since = None;
+        self.token.take().is_some()
     }
+
+    /// When the chat was set, if present.
+    #[must_use]
+    pub(crate) fn chat_since(&self) -> Option<u64> {
+        self.since
+    }
+
+    /// Whether the row has at least one destination.
+    #[must_use]
+    pub(crate) fn any(&self) -> bool {
+        self.chat.is_some() || self.webhook.is_some() || self.email.is_some()
+    }
+
+    /// Takes the destinations for a watcher.
+    #[must_use]
+    pub(crate) fn destinations(self) -> Option<Destinations> {
+        let chat = match (self.token, self.chat) {
+            (Some(token), Some(chat)) => Some(Chat::direct(token, chat)?),
+            _ => None,
+        };
+        let webhook = self
+            .webhook
+            .as_ref()
+            .map(Webhook::receiver)
+            .transpose()
+            .ok()?;
+        let mail = self.email.as_ref().map(Email::post).transpose().ok()?;
+        Some(Destinations {
+            chat,
+            webhook,
+            mail,
+        })
+    }
+}
+
+/// The remedy when a destination cannot be edited.
+pub(crate) const CANNOT_EDIT: &str =
+    "The stored destinations cannot be opened with the key of this panel. Set the chat again, or remove it, first.";
+
+/// What to do before testing a missing webhook.
+pub(crate) const NO_WEBHOOK: (&str, &str) = ("not_set", "Set a webhook address before testing it.");
+/// What to do before testing a missing email destination.
+pub(crate) const NO_EMAIL: (&str, &str) = (
+    "not_set",
+    "Set the mail server and addresses before testing email.",
+);
+/// What to do when the sealed destinations cannot be read.
+pub(crate) const UNREADABLE_DESTINATIONS: (&str, &str) = ("unreadable", CANNOT_EDIT);
+
+/// The reason and advice for a failed webhook test.
+#[must_use]
+pub(crate) fn webhook_advice(error: &NotSent) -> (&'static str, &'static str) {
+    let advice = match error {
+        NotSent::NoCurl => "Install the program `curl` on this machine and test again.",
+        NotSent::NoAnswer => "Check that this machine can reach the receiver over HTTPS.",
+        NotSent::Redirected(_) => "Set the address that accepts the webhook directly.",
+        NotSent::Refused(_) => {
+            "Check that the receiver accepts signed alert requests at this address."
+        }
+        NotSent::Unsigned => {
+            "Set the webhook again and give the new signing secret to the receiver."
+        }
+    };
+    (error.word(), advice)
+}
+
+/// The reason and advice for a failed mail test.
+#[must_use]
+pub(crate) fn email_advice(error: &MailNotSent) -> (&'static str, &'static str) {
+    let advice = match error {
+        MailNotSent::NoCurl => "Install the program `curl` on this machine and test again.",
+        MailNotSent::NoSmtp => "Use a build of `curl` that supports SMTP.",
+        MailNotSent::WrongLogin => "Check the mail server user and password.",
+        MailNotSent::NoTls => {
+            "Check that the mail server supports TLS and has a valid certificate."
+        }
+        MailNotSent::NoNetwork => "Check that this machine can reach the mail server.",
+        MailNotSent::Refused => {
+            "Check that the mail server accepts the sender and recipient addresses."
+        }
+    };
+    (error.word(), advice)
 }
 
 /// The text of the test message. It names nobody.
@@ -183,20 +401,41 @@ mod tests {
 
     #[test]
     fn a_sealed_destination_opens_with_its_key_only_and_nothing_shows_it() {
+        #[derive(Deserialize, Serialize)]
+        struct Old {
+            token: String,
+            chat: String,
+        }
         let vault = Vault::random().unwrap();
-        let destination = Destination::parse(TOKEN, "-42").unwrap();
-        assert_eq!(format!("{destination:?}"), "Destination([hidden])");
-        let sealed = destination.seal(&vault).unwrap();
+        let old = Old {
+            token: TOKEN.to_owned(),
+            chat: "-42".to_owned(),
+        };
+        let sealed = vault
+            .seal(PLACE, &serde_json::to_vec(&old).unwrap().into())
+            .unwrap();
+        let mut row = Kept::open(&vault, &sealed, Moment(42)).unwrap();
+        assert_eq!(row.chat_since(), Some(42));
+        row.webhook = Some(Webhook::new(
+            "https://hooks.example.com/path".to_owned(),
+            "invented signing key".to_owned(),
+            Moment(43),
+        ));
+        let sealed = row.seal(&vault).unwrap();
+        assert_eq!(format!("{row:?}"), "Kept([hidden])");
         let holds = |text: &str| sealed.windows(text.len()).any(|at| at == text.as_bytes());
-        assert!(!holds(TOKEN) && !holds("invented"));
-        let opened = Destination::open(&vault, &sealed).unwrap();
-        assert_eq!(
-            (opened.token.as_str(), opened.chat.as_str()),
-            (TOKEN, "-42")
-        );
-        assert!(opened.chat().is_some());
-        assert!(Destination::open(&Vault::random().unwrap(), &sealed).is_none());
-        assert!(Destination::open(&vault, b"not sealed").is_none());
+        assert!(!holds(TOKEN) && !holds("invented") && !holds("example.com"));
+        let opened = vault.open(PLACE, &sealed).unwrap();
+        let decoded: Old = serde_json::from_slice(opened.expose()).unwrap();
+        assert!(decoded.token == old.token && decoded.chat == old.chat);
+        assert!(Kept::open(&vault, &sealed, Moment(50))
+            .unwrap()
+            .destinations()
+            .unwrap()
+            .chat
+            .is_some());
+        assert!(Kept::open(&Vault::random().unwrap(), &sealed, Moment(42)).is_none());
+        assert!(Kept::open(&vault, b"not sealed", Moment(42)).is_none());
     }
 
     #[test]

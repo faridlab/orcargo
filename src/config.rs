@@ -222,10 +222,43 @@ pub struct WatchConfig {
     /// The time between two looks.
     #[serde(default = "one_minute")]
     pub every: Length,
+    /// Tell when a change ends.
+    #[serde(default = "yes")]
+    pub changes: bool,
+    /// The address and signing secret of the alert receiver.
+    pub webhook: Option<AlertWebhookConfig>,
+    /// The server and addresses used for alert mail.
+    pub email: Option<EmailConfig>,
     /// The chat that gets the alerts.
     pub telegram: Option<TelegramConfig>,
     /// Opt-in reporting of error records from named Compose services.
     pub logs: Option<LogWatchConfig>,
+}
+
+/// Env setting names for signed webhook alerts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertWebhookConfig {
+    /// The setting holding the receiver URL.
+    pub url_setting: String,
+    /// The setting holding the signing secret.
+    pub secret_setting: String,
+}
+
+/// Env setting names for SMTP alerts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailConfig {
+    /// The setting holding the server URL.
+    pub server_setting: String,
+    /// The setting holding the sender address.
+    pub from_setting: String,
+    /// The setting holding the comma-separated recipient addresses.
+    pub to_setting: String,
+    /// The setting holding the login name, when authentication is required.
+    pub user_setting: Option<String>,
+    /// The setting holding the login password, when authentication is required.
+    pub password_setting: Option<String>,
 }
 
 /// Which services to read and what to send from their logs.
@@ -353,12 +386,18 @@ impl Environment {
             } else if watch.every.0 < std::time::Duration::from_secs(10) {
                 Some("`every` must be at least 10s")
             } else if watch.telegram.is_none()
+                && watch.webhook.is_none()
+                && watch.email.is_none()
                 && watch
                     .logs
                     .as_ref()
                     .is_none_or(|logs| logs.webhook.is_none())
             {
-                Some("set `telegram` or `logs.webhook`")
+                Some("set `telegram`, `webhook`, `email` or `logs.webhook`")
+            } else if watch.email.as_ref().is_some_and(|email| {
+                email.user_setting.is_some() != email.password_setting.is_some()
+            }) {
+                Some("set both `email.user_setting` and `email.password_setting`, or neither")
             } else if watch.logs.as_ref().is_some_and(|logs| {
                 logs.services.is_empty() || logs.services.iter().any(String::is_empty)
             }) {
@@ -767,6 +806,45 @@ environments:
             Path::new("/srv/shop/orcargo.yaml"),
             environment,
         )
+    }
+
+    #[test]
+    fn alert_settings_can_use_only_one_destination() {
+        for watch in [
+            "{webhook: {url_setting: HOOK, secret_setting: SIGN}}",
+            "{email: {server_setting: SMTP, from_setting: FROM, to_setting: TO}}",
+            "{email: {server_setting: SMTP, from_setting: FROM, to_setting: TO, user_setting: USER, password_setting: PASS}}",
+        ] {
+            let parsed = stack(&format!("{TWO}    watch: {watch}\n"), Some("production")).unwrap();
+            assert!(parsed.settings.watch.unwrap().changes);
+        }
+        let parsed = stack(&format!("{TWO}    watch: {{changes: false, webhook: {{url_setting: HOOK, secret_setting: SIGN}}}}\n"), Some("production")).unwrap();
+        assert!(!parsed.settings.watch.unwrap().changes);
+    }
+
+    #[test]
+    fn alert_settings_require_a_destination_and_a_complete_login() {
+        for (watch, why) in [
+            ("{}", "set `telegram`, `webhook`, `email` or `logs.webhook`"),
+            ("{logs: {services: [app]}}", "set `telegram`, `webhook`, `email` or `logs.webhook`"),
+            ("{email: {server_setting: SMTP, from_setting: FROM, to_setting: TO, user_setting: USER}}", "or neither"),
+            ("{email: {server_setting: SMTP, from_setting: FROM, to_setting: TO, password_setting: PASS}}", "or neither"),
+        ] {
+            let error = stack(&format!("{TWO}    watch: {watch}\n"), Some("production")).unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+        for watch in [
+            "{webhook: {url_setting: HOOK}}",
+            "{webhook: {url_setting: HOOK, secret_setting: SIGN, stray: true}}",
+            "{email: {server_setting: SMTP, from_setting: FROM}}",
+            "{email: {server_setting: SMTP, from_setting: FROM, to_setting: TO, stray: true}}",
+        ] {
+            assert!(parse(
+                &format!("{TWO}    watch: {watch}\n"),
+                Path::new("orcargo.yaml")
+            )
+            .is_err());
+        }
     }
 
     #[test]

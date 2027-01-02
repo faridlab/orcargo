@@ -133,6 +133,13 @@ pub(crate) enum Endpoint {
     SetAlerts,
     RemoveAlerts,
     TestAlerts,
+    SetAlertWebhook,
+    RemoveAlertWebhook,
+    TestAlertWebhook,
+    SetAlertEmail,
+    RemoveAlertEmail,
+    TestAlertEmail,
+
     Copies,
     SetCopies,
     RemoveCopies,
@@ -376,6 +383,33 @@ pub(crate) const ADDRESSES: &[Address] = &[
     (Method::POST, "alerts/test", person(Role::Owner), |_| {
         Endpoint::TestAlerts
     }),
+    (Method::POST, "alerts/webhook", person(Role::Owner), |_| {
+        Endpoint::SetAlertWebhook
+    }),
+    (
+        Method::DELETE,
+        "alerts/webhook",
+        person(Role::Owner),
+        |_| Endpoint::RemoveAlertWebhook,
+    ),
+    (
+        Method::POST,
+        "alerts/webhook/test",
+        person(Role::Owner),
+        |_| Endpoint::TestAlertWebhook,
+    ),
+    (Method::POST, "alerts/email", person(Role::Owner), |_| {
+        Endpoint::SetAlertEmail
+    }),
+    (Method::DELETE, "alerts/email", person(Role::Owner), |_| {
+        Endpoint::RemoveAlertEmail
+    }),
+    (
+        Method::POST,
+        "alerts/email/test",
+        person(Role::Owner),
+        |_| Endpoint::TestAlertEmail,
+    ),
     (Method::GET, "copies", SEE, |_| Endpoint::Copies),
     (Method::POST, "copies", person(Role::Owner), |_| {
         Endpoint::SetCopies

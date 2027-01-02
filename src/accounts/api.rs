@@ -363,7 +363,16 @@ pub(crate) fn answer<M: Machine + Sync>(
         }
         (
             Some(accounts),
-            Endpoint::Alerts | Endpoint::SetAlerts | Endpoint::RemoveAlerts | Endpoint::TestAlerts,
+            Endpoint::Alerts
+            | Endpoint::SetAlerts
+            | Endpoint::RemoveAlerts
+            | Endpoint::TestAlerts
+            | Endpoint::SetAlertWebhook
+            | Endpoint::RemoveAlertWebhook
+            | Endpoint::TestAlertWebhook
+            | Endpoint::SetAlertEmail
+            | Endpoint::RemoveAlertEmail
+            | Endpoint::TestAlertEmail,
         ) => accounts.alerts(request),
         (
             Some(accounts),

@@ -1651,6 +1651,166 @@ h1.brand {
   font-size: 0.92em;
 }
 
+/* ── Where alerts go ─────────────────────────────────────────────────── */
+
+/* A few destinations of one kind, kept together in one frame inside their card. */
+.destinations {
+  container-type: inline-size;
+  border: 1px solid var(--bb-border);
+  border-radius: var(--bb-r-md);
+}
+.destination {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.destination + .destination {
+  border-top: 1px solid var(--bb-rule);
+}
+.destinationIcon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--bb-border);
+  border-radius: 50%;
+  background: var(--bb-surface-alt);
+  color: var(--bb-ink-2);
+}
+/* A destination that is not set steps back: nothing is wrong with it. */
+.destination[data-state="unset"] .destinationIcon {
+  border-style: dashed;
+  background: none;
+  color: var(--bb-text);
+}
+.destination[data-state="broken"] .destinationIcon {
+  border-color: var(--bb-bad-edge);
+  background: var(--bb-bad-wash);
+  color: var(--bb-bad);
+}
+.destinationWhat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.destinationWhat > h3,
+.destinationWhat > p {
+  margin: 0;
+}
+.destinationWhat > h3 {
+  font-size: 14.5px;
+  line-height: 1.35;
+}
+.destinationState {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: var(--bb-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+/* The words say how it stands; the mark only lets the eye find the ones that are told. */
+.destinationState::before {
+  flex: none;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--bb-border-strong);
+  border-radius: 50%;
+  content: "";
+  translate: 0 -1px;
+}
+.destination[data-state="set"] .destinationState::before {
+  border-color: var(--bb-good);
+  background: var(--bb-good);
+}
+.destination[data-state="broken"] .destinationState {
+  color: var(--bb-bad);
+}
+.destination[data-state="broken"] .destinationState::before {
+  border-color: var(--bb-bad);
+  background: var(--bb-bad);
+}
+.destinationActions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 4px 8px;
+}
+/* Buttons without a frame have their room inside: the row ends where their words do. */
+.destinationActions:has(> .button[data-tone="risk"]) {
+  margin-bottom: -6px;
+}
+/* On a phone the test takes a line of its own, and the two others share the next one. */
+.destinationActions > .button {
+  flex: 1 1 0;
+}
+.destinationActions > .button:first-child:not(:only-child, :nth-last-child(2)) {
+  flex-basis: 100%;
+}
+/* One of three in every row: taking away is red by its word, without a frame of its own. */
+.destinationActions > .button[data-tone="risk"] {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+.destinationActions > .button[data-tone="risk"]:hover:enabled {
+  border-color: transparent;
+  background: var(--bb-bad-wash);
+}
+.destinationSays {
+  display: flex;
+  flex-direction: column;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+.destinationSays:empty {
+  display: none;
+}
+@container (min-width: 600px) {
+  .destination {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    column-gap: 14px;
+  }
+  .destinationActions {
+    grid-column: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .destinationActions:has(> .button[data-tone="risk"]) {
+    margin-bottom: 0;
+  }
+  .destinationActions > .button,
+  .destinationActions > .button:first-child:not(:only-child, :nth-last-child(2)) {
+    flex: none;
+  }
+  .destinationActions > .button:first-child {
+    margin-right: 4px;
+  }
+  .destinationSays {
+    grid-column: 2 / -1;
+  }
+}
+@media (min-width: 720px) {
+  .destinationActions > .button {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}
+/* Two short fields that belong together stand side by side where there is room. */
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
 /* ── What uses the disk ──────────────────────────────────────────────── */
 
 /* When Docker was asked, or that it is being asked now. */

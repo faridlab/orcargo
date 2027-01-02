@@ -224,21 +224,31 @@ pub(crate) fn proof(services: &[Service], findings: &[Finding], version: &str) -
         .map(|service| format!("the check of {} says so", service.service))
 }
 
+/// The status label for the last version change.
+pub(crate) const LAST_UPDATE: &str = "last update";
+/// The status label for an unresolved restore.
+pub(crate) const LAST_RESTORE: &str = "last restore";
+
 /// An update that did not end well is a problem until it is finished or taken back.
 fn last_update(stack: &Stack, machine: &dyn Machine) -> Option<Finding> {
-    const LABEL: &str = "last update";
     let history = match History::read(stack, machine) {
         Ok(history) => history,
-        Err(error) => return Some(Finding::new(LABEL, Outcome::Unknown, error.to_string())),
+        Err(error) => {
+            return Some(Finding::new(
+                LAST_UPDATE,
+                Outcome::Unknown,
+                error.to_string(),
+            ))
+        }
     };
     let last = history.attempts.last()?;
     let sentence = last.sentence();
     Some(if !last.settled() {
-        Finding::new(LABEL, Outcome::Fail, sentence)
+        Finding::new(LAST_UPDATE, Outcome::Fail, sentence)
     } else if last.proven == Some(false) {
-        Finding::no_check(LABEL, sentence)
+        Finding::no_check(LAST_UPDATE, sentence)
     } else {
-        Finding::new(LABEL, Outcome::Ok, sentence)
+        Finding::new(LAST_UPDATE, Outcome::Ok, sentence)
     })
 }
 
@@ -251,7 +261,7 @@ fn broken_restore(stack: &Stack, machine: &dyn Machine) -> Option<Finding> {
         "{}; the data may be only partly there. Run `orcargo restore` again",
         open.sentence()
     );
-    Some(Finding::new("last restore", Outcome::Fail, detail))
+    Some(Finding::new(LAST_RESTORE, Outcome::Fail, detail))
 }
 
 /// What people decided or tried, from the history: a hold on releases, and the last restore drill. `watch` does not

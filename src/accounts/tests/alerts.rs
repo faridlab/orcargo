@@ -48,7 +48,7 @@ fn an_owner_sets_tests_and_removes_the_destination_and_nothing_gives_it_back() {
     let adam = world.add(&ann, "adam", Admin);
     assert_eq!(
         world.ok("GET", "alerts", &vic, &Value::Null),
-        json!({ "set": false })
+        json!({ "set": false, "webhook": { "set": false }, "email": { "set": false } })
     );
     assert_eq!(
         test(&world, &ann)["reason"],
@@ -58,7 +58,7 @@ fn an_owner_sets_tests_and_removes_the_destination_and_nothing_gives_it_back() {
     assert_eq!(world.telegram.calls().len(), 0);
 
     assert_eq!(world.ok("POST", "alerts", &ann, &destination()), json!({}));
-    let state = json!({ "set": true, "kind": "telegram", "since": T, "readable": true });
+    let state = json!({ "set": true, "kind": "telegram", "since": T, "readable": true, "webhook": { "set": false }, "email": { "set": false } });
     for who in [&ann, &adam, &vic] {
         assert_eq!(world.ok("GET", "alerts", who, &Value::Null), state);
     }
@@ -76,7 +76,7 @@ fn an_owner_sets_tests_and_removes_the_destination_and_nothing_gives_it_back() {
     assert_eq!(world.ok("DELETE", "alerts", &ann, &Value::Null), json!({}));
     assert_eq!(
         world.ok("GET", "alerts", &ann, &Value::Null),
-        json!({ "set": false })
+        json!({ "set": false, "webhook": { "set": false }, "email": { "set": false } })
     );
     // Taking away what is not there is no change to write down.
     world.ok("DELETE", "alerts", &ann, &Value::Null);
@@ -138,7 +138,7 @@ fn no_answer_log_or_file_holds_the_token_or_the_chat() {
         assert!(!tells(&reply.body), "{}", reply.body);
         assert_eq!(reply.json()["sent"], false);
         // What goes to the log of the panel is this text of the failure.
-        let chat = world.accounts.alert_chat().unwrap().unwrap();
+        let chat = world.accounts.alert_destinations().unwrap().chat.unwrap();
         let error = chat
             .send(
                 &Messenger::new(
@@ -297,7 +297,7 @@ fn a_destination_that_does_not_open_is_said_so_and_can_be_set_again() {
         world.ok("GET", "alerts", &ann, &Value::Null)["readable"],
         false
     );
-    assert!(world.accounts.alert_chat().is_err());
+    assert!(world.accounts.alert_destinations().is_err());
     let answer = test(&world, &ann);
     assert_eq!(answer["reason"], "unreadable");
     assert!(answer["advice"]
@@ -424,6 +424,14 @@ impl Machine for Host {
 /// The whole `serve` over the data folder of the world, looking at its apps every few moments. It
 /// goes on until the tests end.
 fn serve_watching(world: &World, running: &Arc<AtomicBool>) -> u16 {
+    serve_watching_with(world, running, BTreeMap::new())
+}
+
+fn serve_watching_with(
+    world: &World,
+    running: &Arc<AtomicBool>,
+    initial: BTreeMap<PathBuf, String>,
+) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let data = world.folder.data();
@@ -441,7 +449,7 @@ fn serve_watching(world: &World, running: &Arc<AtomicBool>) -> u16 {
         apps_every: Duration::from_millis(50),
     };
     let (running, telegram) = (running.clone(), world.telegram.clone());
-    let files = Arc::<Mutex<BTreeMap<PathBuf, String>>>::default();
+    let files = Arc::new(Mutex::new(initial));
     let machine = move |_: &Stack| Host {
         running: running.clone(),
         telegram: telegram.clone(),
@@ -528,4 +536,286 @@ fn an_app_made_in_the_panel_is_watched_and_told_once_a_chat_is_set() {
     });
     assert_eq!(site["waiting"], 0);
     assert_eq!(world.telegram.calls().len(), 1);
+}
+
+const HOOK: &str = "https://hooks.example.com/invented-path-token";
+const MAIL_SERVER: &str = "smtps://mail.example.com";
+const MAIL_USER: &str = "invented-mail-user";
+const MAIL_PASS: &str = "invented-mail-password";
+const MAIL_FROM: &str = "backup-alerts@example.com";
+const MAIL_TO: &str = "operator-alerts@example.com";
+
+fn email_settings() -> Value {
+    json!({ "server": MAIL_SERVER, "user": MAIL_USER, "password": MAIL_PASS, "from": MAIL_FROM, "to": [MAIL_TO] })
+}
+
+#[test]
+fn each_destination_can_be_set_tested_replaced_and_removed_without_losing_the_others() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    let viewer = world.add(&owner, "vic", Viewer);
+    let first = world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    assert!(first["secret"].as_str().unwrap().starts_with("whsec_"));
+    world.ok("POST", "alerts/email", &owner, &email_settings());
+    let state = world.ok("GET", "alerts", &viewer, &Value::Null);
+    assert_eq!(
+        state,
+        json!({ "set": false, "webhook": { "set": true, "since": T }, "email": { "set": true, "since": T } })
+    );
+    world.pass(1);
+    world.ok("POST", "alerts", &owner, &destination());
+    let rotated = world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    assert_ne!(rotated["secret"], first["secret"]);
+    let state = world.ok("GET", "alerts", &viewer, &Value::Null);
+    assert_eq!(
+        state,
+        json!({ "set": true, "kind": "telegram", "since": T + 1, "readable": true,
+        "webhook": { "set": true, "since": T + 1 }, "email": { "set": true, "since": T } })
+    );
+    world.pass(1);
+    world.ok("POST", "alerts/email", &owner, &email_settings());
+    assert_eq!(
+        world.ok("POST", "alerts/webhook/test", &owner, &Value::Null),
+        json!({"sent": true})
+    );
+    for path in ["alerts/test", "alerts/email/test"] {
+        let early = world.send("POST", path, Some(&owner.token), "");
+        assert_eq!((early.status, early.retry_after()), (429, Some(30)));
+    }
+    world.pass(30);
+    assert_eq!(
+        world.ok("POST", "alerts/email/test", &owner, &Value::Null),
+        json!({"sent": true})
+    );
+    world.ok("DELETE", "alerts", &owner, &Value::Null);
+    let state = world.ok("GET", "alerts", &viewer, &Value::Null);
+    assert_eq!(
+        state,
+        json!({ "set": false, "webhook": { "set": true, "since": T + 1 }, "email": { "set": true, "since": T + 2 } })
+    );
+    world.ok("DELETE", "alerts/webhook", &owner, &Value::Null);
+    let state = world.ok("GET", "alerts", &viewer, &Value::Null);
+    assert_eq!(state["webhook"], json!({ "set": false }));
+    assert_eq!(state["email"]["set"], true);
+    world.ok("DELETE", "alerts/email", &owner, &Value::Null);
+    assert!(!world.accounts.alert_destinations().unwrap().any());
+    assert!(world
+        .accounts
+        .with(|store| store.alert_destination())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn unreadable_destinations_refuse_each_webhook_and_email_edit() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    world.ok("POST", "alerts", &owner, &destination());
+    let database = rusqlite::Connection::open(world.folder.data().join(store::DATABASE)).unwrap();
+    database
+        .execute_batch("UPDATE alert_destination SET sealed = x'01020304'")
+        .unwrap();
+    let state = world.ok("GET", "alerts", &owner, &Value::Null);
+    assert_eq!(
+        state,
+        json!({ "set": true, "kind": "telegram", "since": T, "readable": false,
+        "webhook": { "set": false }, "email": { "set": false } })
+    );
+    for (method, path, input) in [
+        ("POST", "alerts/webhook", json!({ "url": HOOK }).to_string()),
+        ("DELETE", "alerts/webhook", String::new()),
+        ("POST", "alerts/email", email_settings().to_string()),
+        ("DELETE", "alerts/email", String::new()),
+    ] {
+        let answer = world.send(method, path, Some(&owner.token), &input);
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (409, crate::alerts::CANNOT_EDIT)
+        );
+        let sealed: Vec<u8> = database
+            .query_row("SELECT sealed FROM alert_destination", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sealed, [1, 2, 3, 4]);
+    }
+    assert_eq!(
+        world.ok("POST", "alerts/webhook/test", &owner, &Value::Null)["reason"],
+        "unreadable"
+    );
+    world.pass(30);
+    assert_eq!(
+        world.ok("POST", "alerts/email/test", &owner, &Value::Null)["reason"],
+        "unreadable"
+    );
+    world.ok("DELETE", "alerts", &owner, &Value::Null);
+    assert!(!world.accounts.alert_destinations().unwrap().any());
+}
+
+#[test]
+fn a_released_chat_row_uses_its_column_time_and_still_sends() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    world.ok("POST", "alerts", &owner, &destination());
+    let older = crate::secret::Secret::from(serde_json::to_vec(&destination()).unwrap());
+    let place = crate::secret::Place::new("alert_destination", "sealed", 1);
+    let old = world.accounts.vault.seal(place, &older).unwrap();
+    let database = rusqlite::Connection::open(world.folder.data().join(store::DATABASE)).unwrap();
+    database
+        .execute(
+            "UPDATE alert_destination SET sealed = ?1, since = ?2",
+            rusqlite::params![old, crate::people::Moment(T - 7)],
+        )
+        .unwrap();
+    let read = world.ok("GET", "alerts", &owner, &Value::Null);
+    assert_eq!(read["since"], T - 7);
+    assert_eq!(test(&world, &owner), json!({"sent": true}));
+    world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    assert_eq!(
+        world.ok("GET", "alerts", &owner, &Value::Null)["since"],
+        T - 7
+    );
+}
+
+#[test]
+fn webhook_and_mail_settings_stay_out_of_answers_activity_and_database() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    let viewer = world.add(&owner, "vic", Viewer);
+    let created = world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    let secret = created["secret"].as_str().unwrap();
+    let settings = [
+        HOOK,
+        "invented-path-token",
+        secret,
+        MAIL_SERVER,
+        MAIL_USER,
+        MAIL_PASS,
+        MAIL_FROM,
+        MAIL_TO,
+    ];
+    let echo = settings.join(" ");
+    world.ok("POST", "alerts/email", &owner, &email_settings());
+    world
+        .telegram
+        .answers(false, "", &format!("curl: (67) {echo}"));
+    for (path, reason) in [
+        ("alerts/webhook/test", "no_network"),
+        ("alerts/email/test", "wrong_login"),
+    ] {
+        let answer = world.send("POST", path, Some(&owner.token), "");
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.json()["reason"], reason);
+        assert!(settings.iter().all(|&value| !answer.body.contains(value)));
+        world.pass(30);
+    }
+    for who in [&owner, &viewer] {
+        for path in ["alerts", "activity", "problems", "settings", "stacks", "me"] {
+            let answer = world.send("GET", path, Some(&who.token), "");
+            assert!(settings.iter().all(|&value| !answer.body.contains(value)));
+        }
+    }
+    for (args, _) in world.telegram.calls() {
+        assert!(args
+            .iter()
+            .all(|arg| settings.iter().all(|&value| !arg.contains(value))));
+    }
+    let to = world.accounts.alert_destinations().unwrap();
+    let machine = Messenger::new(
+        world.telegram.clone(),
+        world.restic.clone(),
+        world.image_label.clone(),
+    );
+    let hook_error = to
+        .webhook
+        .unwrap()
+        .send(&machine, "example", "{}")
+        .unwrap_err()
+        .to_string();
+    let mail = crate::mail::Mail {
+        title: "Orcargo",
+        lines: &[],
+        time: T,
+        id: "example",
+    };
+    let mail_error = to
+        .mail
+        .unwrap()
+        .send(&machine, &mail)
+        .unwrap_err()
+        .to_string();
+    for error in [hook_error, mail_error] {
+        assert!(settings.iter().all(|&value| !error.contains(value)));
+    }
+    for name in [store::DATABASE, "orcargo.db-wal"] {
+        let bytes = match std::fs::read(world.folder.data().join(name)) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if name.ends_with("-wal") && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                continue
+            }
+            Err(error) => panic!("could not read panel database: {error}"),
+        };
+        for setting in settings {
+            assert!(!bytes
+                .windows(setting.len())
+                .any(|window| window == setting.as_bytes()));
+        }
+    }
+}
+
+#[test]
+fn a_failed_copy_of_the_panel_sends_a_problem_without_its_detail() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    world.ok("POST", "alerts/email", &owner, &email_settings());
+    let own = crate::panel_copies::own(&world.folder.data());
+    let folder = crate::history::folder(&own);
+    let history = format!(
+        "{{\"event\":\"copy_started\",\"time\":{T},\"by\":null}}\n{{\"event\":\"copy_finished\",\"time\":{T},\"succeeded\":false}}"
+    );
+    let files = BTreeMap::from([
+        (crate::copies::choice_file(&own), String::new()),
+        (folder.join("history.jsonl"), history),
+    ]);
+    let running = Arc::new(AtomicBool::new(true));
+    serve_watching_with(&world, &running, files);
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let calls = world.telegram.calls();
+        if calls.len() >= 2 {
+            assert_eq!(calls.len(), 2);
+            assert!(calls
+                .iter()
+                .all(|(_, input)| input.contains("Problem: backup copy")
+                    && !input.contains("sending failed")));
+            assert!(calls
+                .iter()
+                .any(|(_, input)| input.contains("webhook-signature:")));
+            assert!(calls.iter().any(|(_, input)| input.contains("mail-from")));
+            break;
+        }
+        assert!(Instant::now() < until, "the panel did not send both alerts");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn removing_the_last_destination_does_not_bypass_the_shared_test_wait() {
+    let world = World::empty();
+    let owner = world.owner("ann");
+    world.ok("POST", "alerts/webhook", &owner, &json!({ "url": HOOK }));
+    assert_eq!(
+        world.ok("POST", "alerts/webhook/test", &owner, &Value::Null),
+        json!({"sent": true})
+    );
+    world.ok("DELETE", "alerts/webhook", &owner, &Value::Null);
+    world.ok("POST", "alerts/email", &owner, &email_settings());
+    let early = world.send("POST", "alerts/email/test", Some(&owner.token), "");
+    assert_eq!((early.status, early.retry_after()), (429, Some(30)));
+    world.pass(30);
+    assert_eq!(
+        world.ok("POST", "alerts/email/test", &owner, &Value::Null),
+        json!({"sent": true})
+    );
 }

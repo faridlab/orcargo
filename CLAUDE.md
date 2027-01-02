@@ -92,7 +92,9 @@ For people: `README.md` (short) and `docs/guide/`. A new setting goes into the t
 | `src/accounts/entries.rs`, `webapp/src/orcargo/panel/Entries.tsx` | The same three answers from the page: the addresses, the fields and the window |
 | `src/version.rs` | The version in the env file |
 | `src/watch.rs`, `src/telegram.rs` | `watch`: what is a problem, what was told; sending it |
-| `src/alerts.rs`, `src/store/alerts.rs`, `src/accounts/alerts.rs` | The chat that is told of problems in apps made in the panel: its rules, its sealed row, its addresses |
+| `src/notice.rs`, `src/changes.rs`, `src/destinations.rs` | The words of alerts, the history and job cursors, and loading destinations from settings |
+| `src/alert_webhook.rs`, `src/mail.rs`, `tests/telling.rs` | Address rules and sending signed webhooks and email with curl on standard input; the loopback webhook test |
+| `src/alerts.rs`, `src/store/alerts.rs`, `src/accounts/alerts.rs` | Destinations for the panel and its apps: validation, the sealed row and the addresses |
 | `src/http/mod.rs`, `server.rs`, `socket.rs` | The server: listening, "who is this?", how many at once, how large and how slow |
 | `src/http/entry.rs`, `rules.rs`, `key.rs` | The one way in: the name, the origin, who asks, and who may call what |
 | `src/http/api.rs`, `assets.rs` | The routes under `/api/v1/`; the files of the page |

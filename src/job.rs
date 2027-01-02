@@ -688,6 +688,11 @@ impl Job {
     pub fn deploys(&self) -> Option<Version> {
         self.title.strip_prefix(DEPLOY)?.parse().ok()
     }
+    /// The version that this job builds.
+    #[must_use]
+    pub(crate) fn builds(&self) -> Option<Version> {
+        self.title.strip_prefix(BUILD)?.parse().ok()
+    }
 }
 
 /// What is counted together when old changes are forgotten.
@@ -773,6 +778,43 @@ impl Jobs {
             .filter(|job| job.as_ref().map_or(true, &wanted))
             .take(count)
             .collect()
+    }
+
+    /// The last job before any job that is still running.
+    ///
+    /// # Errors
+    /// When the directory or a job cannot be read.
+    pub(crate) fn before_running(&self) -> io::Result<u64> {
+        let mut before = 0;
+        for number in self.numbers()? {
+            match self.read(number) {
+                Ok(job) if job.running => break,
+                Ok(_) => before = number,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(before)
+    }
+
+    /// The newest jobs since this number, in the order they were started.
+    pub(crate) fn after(&self, after: u64, count: usize) -> io::Result<Vec<Job>> {
+        let mut jobs = Vec::new();
+        for number in self
+            .numbers()?
+            .into_iter()
+            .rev()
+            .take_while(|number| *number > after)
+            .take(count)
+        {
+            match self.read(number) {
+                Ok(job) => jobs.push(job),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        jobs.reverse();
+        Ok(jobs)
     }
 
     /// Every change, newest first, without what it showed. What is over is read once and kept in

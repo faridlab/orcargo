@@ -28,6 +28,26 @@ pub fn is_token(text: &str) -> bool {
     !text.starts_with(TOKEN) || key_of(text).is_some_and(|key| !key.is_empty())
 }
 
+/// Signs an outgoing message for the Standard Webhooks headers.
+#[must_use]
+pub(crate) fn sign(secret: &Secret, id: &str, time: u64, body: &[u8]) -> Option<String> {
+    let bytes = secret.expose();
+    let decoded: Secret;
+    let key = if bytes.starts_with(TOKEN.as_bytes()) {
+        decoded = key_of(std::str::from_utf8(bytes).ok()?)?.into();
+        decoded.expose()
+    } else {
+        bytes
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+    mac.update(format!("{id}.{time}.").as_bytes());
+    mac.update(body);
+    Some(format!(
+        "v1,{}",
+        BASE64.encode(&mac.finalize().into_bytes())
+    ))
+}
+
 /// A message that is being read. Its body goes through here and is not kept.
 pub struct Check {
     mac: Hmac<Sha256>,
@@ -102,6 +122,39 @@ mod tests {
             check.read(two.as_bytes());
             check.is_right()
         })
+    }
+
+    #[test]
+    fn signs_with_the_decoded_standard_key() {
+        let token = "whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==";
+        let body = r#"{"text":"example"}"#;
+        let signature = sign(&secret(token), "example-id", NOW, body.as_bytes()).unwrap();
+        let headers = [
+            ("webhook-id", "example-id"),
+            ("webhook-timestamp", "1800000000"),
+            ("webhook-signature", signature.as_str()),
+        ];
+        assert!(right(token, &headers, body, NOW));
+        assert!(!right(token, &headers, "{}", NOW));
+        assert!(sign(
+            &secret("whsec_invalid!"),
+            "example-id",
+            NOW,
+            body.as_bytes()
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn signs_with_the_raw_key_when_there_is_no_prefix() {
+        let token = "example signing key";
+        let mut reference = Hmac::<Sha256>::new_from_slice(token.as_bytes()).unwrap();
+        reference.update(b"example-id.1800000000.example body");
+        let signature = sign(&secret(token), "example-id", NOW, b"example body").unwrap();
+        let actual = BASE64
+            .decode(signature.strip_prefix("v1,").unwrap().as_bytes())
+            .unwrap();
+        assert!(reference.verify_slice(&actual).is_ok());
     }
 
     /// The example in GitHub's own documentation.

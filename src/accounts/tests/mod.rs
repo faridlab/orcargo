@@ -168,7 +168,11 @@ impl Telegram {
         match self.answer.lock().unwrap().clone() {
             None => Ok(Output {
                 success: true,
-                stdout: r#"{"ok":true,"result":{}}"#.to_owned(),
+                stdout: if input.contains("webhook-signature:") {
+                    "200".to_owned()
+                } else {
+                    r#"{"ok":true,"result":{}}"#.to_owned()
+                },
                 stderr: String::new(),
             }),
             Some(Ok(output)) => Ok(output),

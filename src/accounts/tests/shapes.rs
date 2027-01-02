@@ -203,7 +203,7 @@ impl Page {
         self.of("DELETE stacks/<id>", &stack, ann, &null);
     }
 
-    /// The chat of the alerts: set, read, tested and removed.
+    /// The alert destinations: set, read, tested and removed.
     fn alerts(&mut self, ann: &Member) {
         let null = Value::Null;
         self.of("GET alerts", "alerts", ann, &null);
@@ -213,6 +213,33 @@ impl Page {
         self.of("GET alerts", "alerts", ann, &null);
         self.of("POST alerts/test", "alerts/test", ann, &null);
         self.of("DELETE alerts", "alerts", ann, &null);
+        self.of(
+            "POST alerts/webhook",
+            "alerts/webhook",
+            ann,
+            &json!({ "url": "https://hooks.example.com/alerts" }),
+        );
+        self.of("GET alerts", "alerts", ann, &null);
+        self.of(
+            "POST alerts/email",
+            "alerts/email",
+            ann,
+            &json!({
+                "server": "smtps://mail.example.com", "user": "", "password": "",
+                "from": "alerts@example.com", "to": ["ann@example.com"],
+            }),
+        );
+        self.world.pass(30);
+        self.of(
+            "POST alerts/webhook/test",
+            "alerts/webhook/test",
+            ann,
+            &null,
+        );
+        self.world.pass(30);
+        self.of("POST alerts/email/test", "alerts/email/test", ann, &null);
+        self.of("DELETE alerts/webhook", "alerts/webhook", ann, &null);
+        self.of("DELETE alerts/email", "alerts/email", ann, &null);
     }
 
     /// An app from a Git server: the key of the server, the app, and another address later.

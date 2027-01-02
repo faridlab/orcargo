@@ -53,10 +53,10 @@ Both are the same server and the same rules. They differ in one part: what answe
 - **An existing stack is added in the terminal**, with `orcargo stacks add`. Its `orcargo.yaml` holds commands that run as the panel, so
   whoever adds one controls the panel. `serve` refuses a settings file, or a folder above it, that belongs to another user than the
   panel's or root, or that others can write; it looks again every time it reads the file.
-- **The chat of the alerts is a secret of the panel.** Its token and chat number are sealed in the database, go to `curl` as
-  input and never as an argument, and are in no answer, no activity entry and no log line. A failed test answers with a word
-  and advice of the panel's own, not with what Telegram said. *Proof:* tests set an invented token, make Telegram and
-  `curl` say it back, and look for it in every answer, in the text for the log, and in the files of the database.
+- **The alert destinations are secrets of the panel.** The chat, webhook and email settings are sealed in the database.
+  Their values go to `curl` on standard input. Only the request that sets a webhook receives its new signing secret.
+  The activity records the destination kind. Failed tests give a reason and advice in the panel's own words.
+  The tests check answers, logs, program arguments and database bytes for invented settings echoed back by `curl`.
 - **The storage for copies is a secret of the panel,** and stands in a file of the data folder that only its owner reads, because Docker
   reads it from there. Its address, keys and passphrase are in no answer, no activity entry, no log line and no argument. Whoever may set it
   decides where the accounts of the panel go, so it takes an owner and a fresh password. A new one is kept only after it opened.
@@ -160,7 +160,7 @@ sending release files. SSH runs without prompts and requires a known host key.
   The page sends it in a header: a cookie would go to every port of this machine. "Last used" is written at most once an hour, so
   the 7 days can be up to an hour shorter.
 - **Important acts ask for the password again,** and the code when there is one, after 10 minutes: people, roles, making a key, the
-  authenticator, taking a stack off, adding, giving and removing an address, setting and removing the chat of the alerts, setting and removing the storage for copies, putting a
+  authenticator, taking a stack off, adding, giving and removing an address, setting and removing alert destinations, setting and removing the storage for copies, putting a
   database back, and starting a deployment. This belongs to the session, and signing in counts. Five wrong ones end the session; a right one
   never does: no more are checked at once than may still be wrong, and one too many is told to try again. Taking away
   your own access (a key, another session) never asks. Changing your password always asks for the old one, and the code when there
@@ -293,9 +293,15 @@ the list of stacks; a page of folders has no addresses.
 | `POST stacks/<id>/backups` | owner | no | Choose how many of the newest stay, or all. Requires a fresh confirmation. Removes nothing by itself |
 | `POST stacks/<id>/backup-times` | owner | no | Choose the times of the day at which backups are made by themselves, or none. Requires a fresh confirmation |
 | `POST stacks/<id>/remove` | owner | no | Confirm the app name and order a final backup and container removal. An app without a backup command needs `without_backup` too, and is removed without one |
-| `GET alerts` | viewer | yes | Whether a chat is set for the alerts of the apps made in the panel, and since when. Never the token or the chat |
-| `POST alerts`, `DELETE alerts` | owner | no | Set the bot token and the chat, sealed in the database; remove them. Requires a fresh confirmation |
-| `POST alerts/test` | owner | no | Send one test message, at most once in 30 seconds. A failure says what to do next |
+| `GET alerts` | viewer | yes | Which alert destinations are set and since when |
+| `POST alerts`, `DELETE alerts` | owner | no | Set or remove the chat. Requires a fresh confirmation |
+| `POST alerts/test` | owner | no | Test the chat. The three tests share a 30-second wait |
+| `POST alerts/webhook` | owner | no | Set the signed receiver and return its new secret. Requires a fresh confirmation |
+| `DELETE alerts/webhook` | owner | no | Remove the signed receiver. Requires a fresh confirmation |
+| `POST alerts/webhook/test` | owner | no | Test the signed receiver |
+| `POST alerts/email` | owner | no | Set the mail server and addresses. Requires a fresh confirmation |
+| `DELETE alerts/email` | owner | no | Remove the email destination. Requires a fresh confirmation |
+| `POST alerts/email/test` | owner | no | Test email delivery |
 | `GET copies` | viewer | yes | Whether an S3 storage is set for the copies of the panel, when the last one arrived, and what is wrong. Never the address or a key |
 | `POST copies`, `DELETE copies` | owner | no | Try and set the storage; remove it, which leaves the copies there. Requires a fresh confirmation |
 | `POST copies/send` | owner | no | Send a backup of the panel now |
