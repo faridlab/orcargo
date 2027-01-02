@@ -336,4 +336,4 @@ every person in the list, so one they may not manage gives `403`. A link that do
 | Keep the session in the browser for one tab only | A tab that is open sends it anyway, and everybody signs in again for each tab |
 | Add a stack on the page | It would let an admin run any command, and so become the owner |
 | Codes to print for a lost phone | `reset-password` on the machine and a link from an admin do the same, with nothing to lose |
-| Signing in with GitHub or Google | It needs a public address, which comes in 0.23.0 |
+| Signing in with GitHub or Google | It needs a public address, which comes in 0.24.0 |

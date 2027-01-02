@@ -5,11 +5,31 @@ break something, and says so here.
 
 ## [Unreleased]
 
+## [0.22.0] - 2027-01-02
+
+Get alerts on a webhook and by email as well as in Telegram, and a message when a change ends.
+
+**Before you upgrade:**
+
+- **A chat that gets alerts today also gets a message when an update, rollback, first start or restore ends,** and when a backup or a build fails.
+  `watch.changes: false` in `orcargo.yaml` switches that off for one stack. For the apps made in the panel there is no switch yet.
+- `orcargo watch --test` says for each destination whether the message was sent, and ends with exit code 1 when one was not.
+- The database stays as it is, so 0.21.0 opens it again. Before you go back, take `watch.webhook`, `watch.email` and `watch.changes` out of
+  `orcargo.yaml`, as 0.21.0 refuses them. When you set the chat in the panel with 0.21.0, its webhook and email are gone.
+- No field of `--json` or the API went away. `GET alerts` has the new fields `webhook` and `email`.
+
 **New:**
 
-- Alerts can go to a signed webhook and email as well as a chat. The watcher tells when an update, rollback, first start or
-  restore ends, and when a backup or build fails. Set `watch.changes: false` to keep problem alerts without change messages.
-  See [alerts](docs/guide/alerts.md).
+- [A webhook and email](https://github.com/faridlab/orcargo/blob/v0.22.0/docs/guide/alerts.md#signed-webhook-and-email) for the alerts of a stack, in `orcargo.yaml`, and for the apps made in the panel, in Settings. Use one,
+  two or all three. When one cannot be reached, its messages wait and the others still arrive.
+- Each request to the webhook is signed in the way of [Standard Webhooks](https://www.standardwebhooks.com), and the guide shows how to check it. Email goes to one to five addresses
+  through your own mail server, with TLS.
+- **A message when a change ends:** what it was, from which version to which, whether it worked, and whether a person, a key, a schedule or a new commit
+  asked for it. It takes the place of the alert about the same failure, so you read it once.
+- Webhook and email carry no output of programs, no values of settings and no names of people.
+
+**Not in it yet:** alerts about errors in logs still go only to the chat and to the webhook under `watch.logs`. Email was tried with mail servers on a
+test machine, not with each provider: send a test message after you set it.
 
 ## [0.21.0] - 2027-01-02
 
